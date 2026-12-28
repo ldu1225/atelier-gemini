@@ -1,0 +1,32 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.crx
+*service-account*.json
+*credentials*.json
+
+# Deployment-specific local files (contain live URLs or personal keys)
+frontend/assets/mobile_qr.png
+extension/*.local.*
+
+# Model caches, OS & scratch
+.rembg/
+.DS_Store
+Thumbs.db
+~
+*.log
+*.tmp

@@ -1,0 +1,3266 @@
+(function () {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const CATS = [
+    ["all", "전체"],
+    ["top", "상의"],
+    ["outer", "아우터"],
+    ["bottom", "하의"],
+    ["dress", "원피스"],
+    ["shoes", "신발"],
+    ["accessory", "액세서리"],
+  ];
+  const VALID_CATS = new Set(["top", "outer", "bottom", "dress", "legwear", "shoes", "accessory"]);
+  const VALID_ACC_SLOTS = new Set(["headwear", "neckwear", "eyewear", "bag", "wrist", "waist", "earrings", "other"]);
+  const VALID_SLOTS = new Set([...VALID_CATS, ...VALID_ACC_SLOTS]);
+  const ORDER = { legwear: 0, dress: 1, bottom: 2, top: 3, outer: 4, shoes: 5, accessory: 6 };
+  const ACC_SLOT_PATTERNS = [
+    ["eyewear", /(?:선글라스|안경|고글|\b(?:sunglasses|sunglass|glasses|eyewear)\b)/i],
+    ["earrings", /(?:귀걸이|이어링|\b(?:earrings|earring)\b)/i],
+    ["wrist", /(?:시계|워치|팔찌|브레이슬릿|뱅글|\b(?:watch|watches|bracelet|bangle)\b)/i],
+    ["waist", /(?:벨트|허리띠|\b(?:belt|belts)\b)/i],
+    [
+      "bag",
+      /(?:가방|핸드백|숄더백|버킷백|크로스백|토트백|클러치백|미니백|백팩|파우치|클러치|켈리|버킨|(?:^|[\s/·-])백(?:$|[\s/·-])|\b(?:bag|bags|handbag|tote|clutch|backpack|pouch|kelly|birkin|crossbody|satchel)\b)/i,
+    ],
+    [
+      "headwear",
+      /(?:모자|볼캡|버킷햇|비니|페도라|베레모|선캡|헤어밴드|캡모자|(?:^|[\s/·-])캡(?:$|[\s/·-])|\b(?:bucket\s+hat|baseball\s+cap|cap|hat|beanie|fedora|beret|visor)\b)/i,
+    ],
+    [
+      "neckwear",
+      /(?:스카프|머플러|목도리|트윌리|넥타이|목걸이|네크리스|초커|숄(?!더)|\b(?:scarf|muffler|shawl|twilly|necktie|tie|necklace|choker|stole)\b)/i,
+    ],
+  ];
+  function inferAccSlot(g) {
+    if (!g || g.category !== "accessory") return "";
+    if (typeof g.acc_slot === "string" && VALID_ACC_SLOTS.has(g.acc_slot)) return g.acc_slot;
+    if (typeof g.slot === "string" && VALID_ACC_SLOTS.has(g.slot)) return g.slot;
+    const text = String(g.name || "").trim();
+    for (const [slot, pat] of ACC_SLOT_PATTERNS) {
+      if (pat.test(text)) return slot;
+    }
+    return "other";
+  }
+  function garmentSlot(g) {
+    if (!g) return "other";
+    if (g.category === "accessory") return inferAccSlot(g);
+    return VALID_CATS.has(g.category) ? g.category : "other";
+  }
+  const TURNTABLE_DEGS = [0, 45, 90, 135, 180, 225, 270, 315];
+  const TURNTABLE_KEYS = ["45", "315", "90", "270", "180", "135", "225"];
+  const MOTION_KEYS = ["pose_walk", "pose_side", "pose_back_glance"];
+  const BANNED_LEGWEAR_RE = /(?:스타킹|타이즈|팬티스타킹|tights|stockings?|pantyhose)/i;
+  const BANNED_LEGWEAR_IDS = new Set(["29_wolford_stockings", "30_dior_tights"]);
+  let publicAppUrl = "";
+  let hasMobileQr = false;
+  const isBannedLegwear = (g) =>
+    Boolean(
+      g &&
+        (BANNED_LEGWEAR_IDS.has(g.id) ||
+          BANNED_LEGWEAR_IDS.has(g.sourceId) ||
+          BANNED_LEGWEAR_RE.test(String(g.name || "")))
+    );
+  const TREND_PRESETS = [
+    "2027 서울 봄·여름 럭셔리 데일리룩",
+    "파리 오트쿠튀르 봄 컬렉션",
+    "밀라노 올드머니 테일러링",
+    "뉴욕 이브닝 갈라 룩",
+    "도쿄 미니멀 하이엔드 캐주얼",
+    "지중해 크루즈 리조트룩",
+  ];
+  const WIZARD_CARDS = [
+    {
+      slot: "front",
+      label: "정면",
+      guideClass: "",
+      title: "1단계 · 정면을 자연스럽게 바라봐 주세요",
+      desc: "피부톤·헤어스타일·얼굴 윤곽만 추출해 깔끔한 흰 티·청바지 전신 마네킹을 만듭니다.",
+    },
+    {
+      slot: "left",
+      label: "좌측",
+      guideClass: "left",
+      title: "2단계 · 고개를 왼쪽으로 35° 돌려 주세요",
+      desc: "측면 턱선과 헤어 실루엣을 기억합니다. 정면만으로 바로 만들 수도 있습니다.",
+    },
+    {
+      slot: "right",
+      label: "우측",
+      guideClass: "right",
+      title: "3단계 · 고개를 오른쪽으로 35° 돌려 주세요",
+      desc: "마지막 각도입니다. 촬영이 끝나면 자동으로 내 전신 마네킹을 생성합니다.",
+    },
+  ];
+
+  const state = {
+    models: [],
+    samples: [],
+    mine: [],
+    hiddenIds: new Set(),
+    looks: [],
+    person: null, // { id | photo, cutout, box, full_body, mannequin, appearance, face_refs }
+    profile: { name: "", gender: "", height_cm: null, weight_kg: null, fit_pref: "regular", brands: [], colors: [] },
+    weather: null,
+    worn: [],
+    look: null,
+    sizeRec: null, // { recommended_size, fit_summary, tip, per_item }
+    cat: "all",
+    focus: 0,
+    busy: false,
+    comparing: false,
+    job: 0,
+    sizeJob: 0,
+    yaw: 0,
+    userDragged: false,
+    motionIdx: 0,
+    avatarMode: "mannequin",
+    holoJob: 0,
+    inExtension: false,
+  };
+  const rendered = new Map();
+  const holoCache = new Map();
+  const holoPending = new Map();
+  const holoFailed = new Map();
+  const holoQueues = new Map();
+  const holoRunning = new Set();
+  const mountedImgs = new Map();
+  let holoAbort = null;
+  let tryonAbort = null;
+  let renderGen = 0;
+  let stopInertia = () => {};
+  let extensionOrigin = "";
+  let sizePromise = null;
+  let savingLook = false;
+  let wizCapturing = false;
+  let avatarBuilding = false;
+
+  const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".arpa", ".lan", ".home", ".corp"];
+  const SAFE_RASTER_DATA_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+  const isSafeRasterDataUrl = (val) => typeof val === "string" && SAFE_RASTER_DATA_RE.test(val);
+
+  function safeHttpUrl(raw) {
+    if (typeof raw !== "string" || !raw.trim()) return "";
+    try {
+      const u = new URL(raw.trim());
+      if (u.protocol !== "https:" || u.username || u.password) return "";
+      if (u.port && u.port !== "443") return "";
+      const host = u.hostname.toLowerCase().replace(/\.+$/, "");
+      if (!host || !host.includes(".") || host === "localhost") return "";
+      if (BLOCKED_HOST_SUFFIXES.some((sfx) => host.endsWith(sfx))) return "";
+      // Reject IPv4 and IPv6 literals
+      if (/^\d+(?:\.\d+){1,3}$/.test(host) || host.includes(":") || host.startsWith("[")) return "";
+      return u.href;
+    } catch {
+      // Invalid URL
+    }
+    return "";
+  }
+
+  /* ---------- helpers ---------- */
+
+  function el(tag, props, ...kids) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (k === "class") node.className = v;
+      else if (k === "on") for (const [ev, fn] of Object.entries(v)) node.addEventListener(ev, fn);
+      else if (v !== undefined && v !== null) node.setAttribute(k, v);
+    }
+    node.append(...kids.filter((x) => x !== null && x !== undefined && x !== ""));
+    return node;
+  }
+
+  function icon(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    use.setAttribute("href", `#i-${name}`);
+    svg.append(use);
+    return svg;
+  }
+
+  function objectOf(word) {
+    const code = word.charCodeAt(word.length - 1) - 0xac00;
+    return word + (code >= 0 && code <= 11171 && code % 28 ? "을" : "를");
+  }
+
+  function dataUrlToBlob(dataUrl) {
+    const comma = typeof dataUrl === "string" ? dataUrl.indexOf(",") : -1;
+    if (comma < 0) throw new Error("이미지 데이터를 읽지 못했습니다.");
+    const head = dataUrl.slice(0, comma);
+    const mimeMatch = /^data:([^;,]+)/.exec(head);
+    const mime = mimeMatch ? mimeMatch[1] : "image/jpeg";
+    const bin = atob(dataUrl.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+
+  function extractUrl(raw) {
+    const text = (raw || "").trim();
+    const m = /https?:\/\/\S+/.exec(text);
+    if (m) return m[0].replace(/[).,\]>"']+$/, "");
+    if (/^[a-z0-9.-]+\.[a-z]{2,}(?:\/\S*)?$/i.test(text)) return `https://${text}`;
+    return "";
+  }
+
+  async function imageUrlToDataUrl(url) {
+    if (url.startsWith("data:")) return url;
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const scale = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = el("canvas", { width: Math.round(img.naturalWidth * scale), height: Math.round(img.naturalHeight * scale) });
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.9);
+  }
+
+  let toastTimer;
+  function toast(text) {
+    const t = $("toast");
+    t.textContent = text;
+    t.hidden = false;
+    if (typeof t.showPopover === "function") {
+      try {
+        if (!t.matches(":popover-open")) t.showPopover();
+      } catch {
+        // Fallback to standard fixed layer
+      }
+    }
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      if (typeof t.hidePopover === "function") {
+        try {
+          if (t.matches(":popover-open")) t.hidePopover();
+        } catch {
+          // Ignore already closed popover
+        }
+      }
+      t.hidden = true;
+    }, 4500);
+  }
+
+  async function api(path, options) {
+    let res;
+    try {
+      res = await fetch(path, options);
+    } catch {
+      throw new Error("인터넷 연결을 확인해 주세요.");
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "처리하지 못했습니다. 다시 시도해 주세요.");
+    return data;
+  }
+  const postJson = (path, body, signal) =>
+    api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+
+  /* ---------- storage (this browser only) ---------- */
+
+  const db = new Promise((resolve) => {
+    const req = indexedDB.open("atelier", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("kv");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => resolve(null);
+  });
+  async function load(key) {
+    const d = await db;
+    if (!d) return undefined;
+    return new Promise((resolve) => {
+      const r = d.transaction("kv").objectStore("kv").get(key);
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => resolve(undefined);
+    });
+  }
+  async function store(key, value) {
+    const d = await db;
+    if (d) d.transaction("kv", "readwrite").objectStore("kv").put(value, key);
+  }
+
+
+
+  /* ---------- wardrobe ---------- */
+
+  const wardrobe = () => [...state.mine, ...state.samples].filter((g) => !state.hiddenIds.has(g.id));
+  // The starter closet follows the person on stage; anything the customer added always shows.
+  const suits = (g) => g.mine || !g.for || !state.person || g.for === (state.profile.gender || (effectiveAppearance() || {}).gender_presentation || g.for);
+  const visible = () =>
+    wardrobe().filter(suits).filter((g) =>
+      state.cat === "all"
+        ? true
+        : state.cat === "accessory"
+          ? g.category === "accessory" || g.category === "legwear"
+          : g.category === state.cat
+    );
+  const isWorn = (g) => state.worn.some((w) => w.id === g.id);
+
+  // Exactly one price per product. Also cleans items saved by earlier versions, e.g. "약 530,000원 (정가 약 1,050,000원)".
+  function onePrice(raw) {
+    const text = String(raw || "").trim();
+    const won = (t) => [...new Set([...t.matchAll(/(\d[\d,]*)\s*원/g)].map((m) => m[1].replace(/,/g, "")))];
+    const sale = won(text.replace(/(?:정가|원가|정상가|소비자가|시중가|할인\s*전|기존가)\s*(?:약|:)?\s*\d[\d,]*\s*원?/g, " "));
+    const amounts = sale.length ? sale : won(text);
+    if (amounts.length) return `${Number(amounts[0]).toLocaleString("ko-KR")}원`;
+    return /^[$€£¥A-Z\s]*\d[\d,.]*\s?[A-Z$€£¥]{0,3}$/.test(text) ? text : "";
+  }
+  /* The voice says "백삼십이만 원"; on screen it always reads "1,320,000원". */
+  const KO_DIGIT = { 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 칠: 7, 팔: 8, 구: 9 };
+  const KO_UNIT = { 십: 10, 백: 100, 천: 1000 };
+  const UNIT_SHORT = { 센티미터: "cm", 센티: "cm", 퍼센트: "%", 킬로그램: "kg" };
+  function koNumber(raw) {
+    let total = 0;
+    let group = 0;
+    let digit = 0;
+    for (const token of raw.replace(/[\s,]/g, "").match(/\d+|./g) || []) {
+      if (/\d/.test(token)) digit = Number(token);
+      else if (KO_DIGIT[token]) digit = KO_DIGIT[token];
+      else if (KO_UNIT[token]) {
+        group += (digit || 1) * KO_UNIT[token];
+        digit = 0;
+      } else {
+        total += (group + digit || 1) * (token === "억" ? 1e8 : 1e4);
+        group = digit = 0;
+      }
+    }
+    return total + group + digit;
+  }
+  const inDigits = (text) =>
+    text
+      .replace(/(?<![가-힣\d,])(?=[^원]*[십백천만억])[\d일이삼사오육칠팔구십백천만억][\d,일이삼사오육칠팔구십백천만억\s]*원(?!피스|단|래|형|하|칙)/g, (m) => `${koNumber(m.slice(0, -1)).toLocaleString("ko-KR")}원`)
+      .replace(/(?<![가-힣\d])([일이삼사오육칠팔구십백]+)\s*점\s*([영공일이삼사오육칠팔구]+)(?![가-힣])/g, (m, n, frac) => `${koNumber(n)}.${[...frac].map((c) => KO_DIGIT[c] || 0).join("")}`)
+      .replace(/((?:영하|영상|기온은?|섭씨)\s*)([일이삼사오육칠팔구십]+)\s*도/g, (m, lead, n) => `${lead}${koNumber(n)}도`)
+      .replace(/(?<![가-힣\d])([일이삼사오육칠팔구십백]+)에서\s*([일이삼사오육칠팔구십백]+)\s*(센티미터|센티|마이크론|미크론|도|퍼센트|온스)/g, (m, lo, hi, unit) => `${koNumber(lo)}~${koNumber(hi)}${UNIT_SHORT[unit] || unit}`)
+      .replace(/(?<![가-힣\d])([일이삼사오육칠팔구십백]+)\s*(센티미터|센티|마이크론|미크론|킬로그램|킬로|퍼센트|온스)/g, (m, n, unit) => `${koNumber(n)}${UNIT_SHORT[unit] || unit}`)
+      .replace(/(?<![가-힣\d])((?:천|이천)[일이삼사오육칠팔구십백]*)\s*년/g, (m, n) => `${koNumber(n)}년`);
+
+  /* A real product page opens directly; a brand home page is useless, so search the shops instead. */
+  function buyLink(g) {
+    const page = safeHttpUrl(g.page);
+    if (page) {
+      const parts = new URL(page).pathname.split("/").filter(Boolean);
+      const last = parts[parts.length - 1] || "";
+      if (/\d{3}/.test(last) || last.replace(/\.html?$/, "").length > 14 || /[?&](?:id|pid|product\w*|goods\w*|item\w*)=/i.test(page)) return { url: page, label: "구매하기" };
+    }
+    const q = [g.brand, g.name].filter(Boolean).join(" ");
+    return { url: `https://www.google.com/search?udm=28&hl=ko&gl=kr&q=${encodeURIComponent(q)}`, label: "판매처 찾기" };
+  }
+  // Only a price read from the shop's own page is presented as is.
+  const sellerLine = (g) => [g.retailer, g.price && !g.price_checked ? "참고 가격" : ""].filter(Boolean).join(" · ");
+  const buyButton = (g, cls = "btn sm") => {
+    const { url, label } = buyLink(g);
+    return el("a", { class: cls, href: url, target: "_blank", rel: "noopener noreferrer" }, label);
+  };
+
+  const withOnePrice = (g) => ({ ...g, price: onePrice(g.price) });
+
+  function effectiveAppearance() {
+    const base = { ...((state.person && state.person.appearance) || {}) };
+    if (state.profile.gender === "여성" || state.profile.gender === "남성") {
+      base.gender_presentation = state.profile.gender;
+    }
+    return base;
+  }
+
+  async function loadWeather() {
+    try {
+      const w = await api("/api/weather");
+      state.weather = w;
+      const iconId = w.icon === "rain" ? "rain" : w.icon === "snow" ? "snow" : w.icon === "cloud" ? "cloud" : "sun";
+      const use = $("weather-icon").querySelector("use");
+      if (use) use.setAttribute("href", `#i-${iconId}`);
+      const degree = /-?\d+/.exec(String(w.summary || ""));
+      $("weather-text").textContent = degree ? `${degree[0]}°` : "";
+      $("weather-pill").setAttribute("aria-label", `날씨 ${w.summary || ""}, 자세히 보기`);
+      $("weather-pop").replaceChildren(
+        el("strong", {}, w.summary || "서울 강남"),
+        w.detail ? el("p", {}, w.detail) : null,
+        w.styling_tip ? el("p", { class: "tip" }, w.styling_tip) : null
+      );
+      $("weather-pill").hidden = false;
+      syncLiveContext();
+    } catch {
+      $("weather-pill").hidden = true;
+    }
+  }
+
+  function renderCats() {
+    $("cats").replaceChildren(
+      ...CATS.map(([id, name]) =>
+        el("button", {
+          type: "button",
+          "aria-pressed": String(state.cat === id),
+          on: {
+            click: () => {
+              state.cat = id;
+              state.focus = 0;
+              renderCats();
+              renderWardrobe();
+            },
+          },
+        }, name)
+      )
+    );
+  }
+
+  function updateRestoreClosetBtn() {
+    const btn = $("restore-closet");
+    if (!btn) return;
+    btn.hidden = state.hiddenIds.size === 0;
+    if (state.hiddenIds.size > 0) {
+      btn.textContent = `옷장에서 삭제한 기본 옷 복원 (${state.hiddenIds.size}벌)`;
+    }
+  }
+
+  function removeFromCloset(g) {
+    if (!g) return;
+    if (g.mine) {
+      state.mine = state.mine.filter((item) => item.id !== g.id);
+      store("mine", state.mine);
+    } else {
+      state.hiddenIds.add(g.id);
+      store("hidden_ids", [...state.hiddenIds]);
+      updateRestoreClosetBtn();
+    }
+    if (isWorn(g)) takeOff(g);
+    renderWardrobe();
+    syncLiveContext();
+    toast("옷장에서 삭제했습니다.");
+  }
+
+  function restoreHiddenDefaults() {
+    state.hiddenIds.clear();
+    store("hidden_ids", []);
+    updateRestoreClosetBtn();
+    renderWardrobe();
+    syncLiveContext();
+    toast("삭제했던 기본 옷을 모두 옷장에 복원했습니다.");
+  }
+
+  function renderWardrobe() {
+    const items = visible();
+    $("track").replaceChildren(
+      ...items.map((g) =>
+        el("div", { class: "item", "data-id": g.id, "data-slot": garmentSlot(g) },
+          el("button", { type: "button", class: "item-main", "aria-label": `${g.name} 입어보기`, on: { click: () => wear(g) } },
+            el("img", { src: g.cutout, alt: "", draggable: "false" }),
+            el("span", {},
+              g.brand ? el("em", { class: "item-brand" }, g.brand) : null,
+              g.name,
+              g.price ? el("small", {}, g.price) : null
+            )
+          ),
+          el("button", {
+            type: "button",
+            class: "item-rm",
+            title: `${g.name} 옷장에서 삭제`,
+            "aria-label": `${g.name} 옷장에서 삭제`,
+            on: {
+              click: (e) => {
+                e.stopPropagation();
+                removeFromCloset(g);
+              },
+            },
+          }, icon("close"))
+        )
+      )
+    );
+    if (!items.length) {
+      $("grid").replaceChildren(
+        el("div", { class: "grid-empty" },
+          el("p", {}, "이 카테고리에 남은 옷이 없습니다."),
+          el("div", { class: "grid-empty-actions" },
+            state.hiddenIds.size > 0
+              ? el("button", { type: "button", class: "btn sm solid", on: { click: restoreHiddenDefaults } }, `삭제한 기본 옷 복원 (${state.hiddenIds.size}벌)`)
+              : null,
+            el("button", { type: "button", class: "btn sm", on: { click: openImport } }, "새 옷 가져오기")
+          )
+        )
+      );
+    } else {
+      $("grid").replaceChildren(
+        ...items.map((g) =>
+          el("div", { class: `cell${isWorn(g) ? " on" : ""}`, "data-id": g.id, "data-slot": garmentSlot(g) },
+            el("button", { type: "button", class: "cell-main", on: { click: () => (isWorn(g) ? takeOff(g) : wear(g)) } },
+              el("img", { src: g.cutout, alt: "", loading: "lazy" }),
+              g.brand ? el("em", { class: "cell-brand" }, g.brand) : null,
+              el("span", {}, g.name),
+              g.price ? el("small", {}, g.price) : null
+            ),
+            el("button", {
+              type: "button",
+              class: "cell-rm",
+              title: `${g.name} 옷장에서 삭제`,
+              "aria-label": `${g.name} 옷장에서 삭제`,
+              on: {
+                click: (e) => {
+                  e.stopPropagation();
+                  removeFromCloset(g);
+                },
+              },
+            }, icon("close"))
+          )
+        )
+      );
+    }
+    requestAnimationFrame(placeItems);
+  }
+
+  function placeItems() {
+    const rack = visible().filter((g) => !isWorn(g));
+    const n = rack.length;
+    $("prev").hidden = n <= 1;
+    $("next").hidden = n <= 1;
+    const width = $("stage").clientWidth;
+    const slots = new Map();
+    if (n) {
+      state.focus = ((state.focus % n) + n) % n;
+      const spots = n === 1 ? [1] : n === 2 ? [-1, 1] : n === 3 ? [-1, 1, 2] : [-2, -1, 1, 2];
+      spots.forEach((slot, i) => slots.set(rack[(state.focus + i) % n].id, slot));
+    }
+    for (const node of $("track").children) {
+      const slot = slots.get(node.dataset.id);
+      node.classList.toggle("show", slot !== undefined);
+      const mainBtn = node.querySelector(".item-main");
+      if (mainBtn) mainBtn.tabIndex = slot === undefined ? -1 : 0;
+      const rmBtn = node.querySelector(".item-rm");
+      if (rmBtn) rmBtn.tabIndex = slot === undefined ? -1 : 0;
+      if (slot === undefined) {
+        node.classList.remove("far");
+        node.style.setProperty("--s", "0.6");
+        continue;
+      }
+      const far = Math.abs(slot) === 2;
+      if (far && width < 900) node.classList.remove("show");
+      node.classList.toggle("far", far);
+      node.style.setProperty("--x", `${Math.sign(slot) * width * (width < 900 ? 0.36 : far ? 0.415 : 0.262)}px`);
+      node.style.setProperty("--s", far ? "0.86" : "1");
+    }
+  }
+
+  function spin(step) {
+    state.focus += step;
+    placeItems();
+  }
+
+  /* ---------- ZERO-GHOSTING crisp 360 horizontal turntable & zero-hallucination engine ---------- */
+
+  const frontView = () => (state.look && !state.comparing ? state.look : state.person);
+
+  function currentHoloKey() {
+    if (!state.person) return "";
+    if (!state.look || state.comparing) return `base:${state.person.key}`;
+    return `look:${outfitKey(state.person, state.worn)}`;
+  }
+
+  function currentOutfitSummary() {
+    const active = state.worn.filter((g) => g.visible !== false);
+    if (!active.length || state.comparing) {
+      const base = state.person && state.person.appearance && state.person.appearance.base_outfit;
+      if (base) return String(base).slice(0, 240);
+      return state.person && state.person.mannequin
+        ? "plain crisp white short-sleeve crewneck t-shirt and medium-blue straight jeans ONLY (NO jacket, NO coat, NO blazer)"
+        : "";
+    }
+    const hasOuter = active.some((g) => g.category === "outer");
+    const desc = active
+      .map((g) => `${g.brand ? g.brand + " " : ""}${g.name} (${g.category})`)
+      .join(", ")
+      .slice(0, 190);
+    return hasOuter ? desc : `${desc} — NO outer jacket, NO coat, NO blazer`;
+  }
+
+  function frameNode(node, ratio, box) {
+    const [x0, y0, x1, y1] = box || (state.person && state.person.box) || [0.2, 0.05, 0.8, 0.96];
+    const area = $("person");
+    const mobile = matchMedia("(max-width: 820px)").matches;
+    const cut = y1 > 0.97;
+    const w = area.clientWidth;
+    // Constant space for the outfit dock so the shoes always stay visible and the avatar never jumps.
+    // Only a half-body photo may run behind the dock; shoes near the edge of a full-length render never do.
+    const half = cut && state.person && state.person.full_body === false;
+    const reserve = half ? 0 : mobile ? 6 : 134;
+    const h = area.clientHeight - reserve;
+    if (!w || h <= 0) return;
+    const height = Math.min(h / (y1 - y0), w / ((x1 - x0) * ratio));
+    const width = height * ratio;
+    Object.assign(node.style, {
+      height: `${height}px`,
+      width: `${width}px`,
+      left: `${w / 2 - ((x0 + x1) / 2) * width}px`,
+      top: `${h - y1 * height + (half && !mobile ? 4 : 0)}px`,
+    });
+  }
+
+  function layoutPerson() {
+    const rig = $("holo-rig");
+    for (const node of rig.querySelectorAll(".fig, .sweep")) {
+      const box = node.dataset.box ? JSON.parse(node.dataset.box) : state.person && state.person.box;
+      frameNode(node, Number(node.dataset.ratio) || 0.75, box);
+    }
+  }
+
+  async function mountAngleLayer(key, view, gen) {
+    if (gen !== renderGen) return null;
+    if (mountedImgs.has(key)) return mountedImgs.get(key);
+    const img = el("img", { class: "fig", src: view.cutout, alt: "360도 가상 피팅 모습", draggable: "false" });
+    img.style.opacity = "0";
+    img.dataset.key = key;
+    if (view.box) img.dataset.box = JSON.stringify(view.box);
+    await img.decode().catch(() => {});
+    if (gen !== renderGen) return null;
+    const prev = mountedImgs.get(key);
+    if (prev) prev.remove();
+    img.dataset.ratio = String(img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 0.75);
+    $("holo-rig").append(img);
+    mountedImgs.set(key, img);
+    frameNode(img, Number(img.dataset.ratio), view.box);
+    return img;
+  }
+
+  function updateProgressPill() {
+    // 360° frames stream silently in the background with no intrusive UI badge.
+  }
+
+  // CRITICAL ZERO-GHOSTING RENDERER:
+  // ALWAYS render EXACTLY ONE .fig in #holo-rig at opacity=1 and ALL others strictly at opacity=0!
+  function paintSeamlessFrame() {
+    const rig = $("holo-rig");
+    if (!mountedImgs.size) return;
+
+    let activeImg = null;
+    if (!state.userDragged && state.look && !state.comparing) {
+      const sequence = ["0", ...MOTION_KEYS.filter((k) => mountedImgs.has(k))];
+      const activeKey = sequence[state.motionIdx % sequence.length] || "0";
+      rig.style.setProperty("--tilt", "0deg");
+      activeImg = mountedImgs.get(activeKey) || mountedImgs.values().next().value;
+    } else {
+      const availDegs = TURNTABLE_DEGS.filter((d) => mountedImgs.has(String(d)));
+      if (!availDegs.length) return;
+      const yaw = ((state.yaw % 360) + 360) % 360;
+      let bestDeg = availDegs[0];
+      let bestSigned = 360;
+      for (const d of availDegs) {
+        const diff = ((yaw - d + 540) % 360) - 180;
+        if (Math.abs(diff) < Math.abs(bestSigned)) {
+          bestSigned = diff;
+          bestDeg = d;
+        }
+      }
+      const tilt = Math.max(-10, Math.min(10, bestSigned * 0.28));
+      rig.style.setProperty("--tilt", `${tilt.toFixed(1)}deg`);
+      activeImg = mountedImgs.get(String(bestDeg)) || mountedImgs.values().next().value;
+      const turned = paintSpin(yaw);
+      if (turned) {
+        activeImg = turned;
+        rig.style.setProperty("--tilt", "0deg");
+      }
+    }
+
+    for (const node of rig.querySelectorAll(".fig")) {
+      node.style.opacity = node === activeImg ? "1" : "0";
+      node.classList.toggle("on", node === activeImg);
+    }
+  }
+
+  /* The default character carries a filmed full turn: one canvas, dozens of real frames, no snapping. */
+  let spin360 = null;
+  function mountSpin(person, gen) {
+    if (!person.spin) return;
+    const { path, count, width, height, box } = person.spin;
+    const canvas = el("canvas", { class: "fig", width: String(width), height: String(height) });
+    canvas.style.opacity = "0";
+    canvas.dataset.box = JSON.stringify(box);
+    canvas.dataset.ratio = String(width / height);
+    const mine = { canvas, count, frames: new Array(count), drawn: -1, person: person.key };
+    spin360 = mine;
+    $("holo-rig").append(canvas);
+    frameNode(canvas, width / height, box);
+    // Coarse turn first, then every frame in between.
+    const order = [...Array(count).keys()].sort((a, b) => (a % 6 ? 1 : 0) - (b % 6 ? 1 : 0) || a - b);
+    let next = 0;
+    const pump = async () => {
+      while (next < order.length && gen === renderGen) {
+        const i = order[next++];
+        const img = new Image();
+        img.src = path.replace("{i}", String(i).padStart(2, "0"));
+        try {
+          await img.decode();
+          mine.frames[i] = img;
+        } catch {
+          // A missing frame is simply skipped; its neighbours cover it.
+        }
+      }
+    };
+    for (let w = 0; w < 6; w++) pump();
+  }
+  function paintSpin(yaw) {
+    const s = spin360;
+    if (!s || !s.canvas.isConnected || state.look || s.person !== state.person.key) return null;
+    const want = (s.count - Math.round((yaw / 360) * s.count)) % s.count; // filmed the other way round
+    if (want === 0) return null; // the sharp still photo is the front
+    for (let d = 0; d <= 3; d++) {
+      for (const i of [want + d, want - d]) {
+        const k = (i + s.count) % s.count;
+        if (!s.frames[k]) continue;
+        if (s.drawn !== k) {
+          const ctx = s.canvas.getContext("2d");
+          ctx.clearRect(0, 0, s.canvas.width, s.canvas.height);
+          ctx.drawImage(s.frames[k], 0, 0, s.canvas.width, s.canvas.height);
+          s.drawn = k;
+        }
+        return s.canvas;
+      }
+    }
+    return null;
+  }
+
+  let motionTimer = null;
+  function restartMotionLoop() {
+    if (motionTimer) clearInterval(motionTimer);
+    motionTimer = setInterval(() => {
+      if (state.userDragged || state.busy || !state.look || state.comparing) return;
+      const readyMotions = MOTION_KEYS.filter((k) => mountedImgs.has(k));
+      if (!readyMotions.length) return;
+      state.motionIdx = (state.motionIdx + 1) % (readyMotions.length + 1);
+      paintSeamlessFrame();
+    }, 3800);
+  }
+
+  async function renderPerson(resetOrbit = false) {
+    const view = frontView();
+    if (!view) return;
+    const gen = ++renderGen;
+    if (resetOrbit) {
+      stopInertia();
+      state.yaw = 0;
+      state.userDragged = false;
+      state.motionIdx = 0;
+    }
+    const rig = $("holo-rig");
+    const oldNodes = [...rig.querySelectorAll(".fig")];
+    mountedImgs.clear();
+
+    const frontImg = await mountAngleLayer("0", view, gen);
+    if (!frontImg || gen !== renderGen || view !== frontView()) {
+      if (frontImg) frontImg.remove();
+      return;
+    }
+    // Immediately remove previous look's nodes BEFORE painting or mounting extra angles (ZERO double exposure!)
+    oldNodes.forEach((n) => n.remove());
+    if (!state.look && state.person.spin) mountSpin(state.person, gen);
+    paintSeamlessFrame();
+    updateProgressPill();
+
+    const cache = holoCache.get(currentHoloKey());
+    if (cache) {
+      for (const [k, v] of cache.entries()) {
+        if (gen !== renderGen) return;
+        await mountAngleLayer(k, v, gen);
+      }
+    }
+    if (gen !== renderGen) return;
+    paintSeamlessFrame();
+    updateProgressPill();
+  }
+
+  function setSweep(on) {
+    const rig = $("holo-rig");
+    rig.querySelectorAll(".sweep").forEach((n) => n.remove());
+    if (!on) return;
+    const view = frontView();
+    const fig = mountedImgs.get("0") || rig.querySelector(".fig");
+    const node = el("div", { class: "sweep" });
+    node.dataset.ratio = fig ? fig.dataset.ratio : "0.75";
+    const cutout = view && typeof view.cutout === "string" ? view.cutout : "";
+    if (isSafeRasterDataUrl(cutout) || /^\/assets\/[A-Za-z0-9_./-]+$/.test(cutout)) {
+      node.style.maskImage = `url("${cutout}")`;
+      node.style.webkitMaskImage = `url("${cutout}")`;
+    }
+    rig.append(node);
+    layoutPerson();
+  }
+
+  function abortStaleHologram() {
+    if (holoAbort) {
+      holoAbort.abort();
+      holoAbort = null;
+    }
+  }
+
+  async function ensureHologramFrames(priorityKey = "", includeMotions = true) {
+    const base = frontView();
+    if (!base) return;
+    if (!state.look && state.person.spin) return; // already filmed
+    const key = currentHoloKey();
+    if (!holoCache.has(key)) holoCache.set(key, new Map());
+    if (!holoPending.has(key)) holoPending.set(key, new Set());
+    if (!holoFailed.has(key)) holoFailed.set(key, new Set());
+    const cache = holoCache.get(key);
+    const pending = holoPending.get(key);
+    const failed = holoFailed.get(key);
+    const wanted = includeMotions && state.look && !state.comparing
+      ? [...MOTION_KEYS, ...TURNTABLE_KEYS]
+      : [...TURNTABLE_KEYS];
+
+    // Skip already-cached AND already-QA-rejected angles so dragging NEVER triggers an infinite retry storm!
+    if (wanted.every((k) => cache.has(k) || failed.has(k))) return;
+
+    if (holoRunning.has(key)) {
+      const q = holoQueues.get(key);
+      if (q && priorityKey && priorityKey !== "0") {
+        const idx = q.indexOf(priorityKey);
+        if (idx > 0) {
+          q.splice(idx, 1);
+          q.unshift(priorityKey);
+        }
+      }
+      return;
+    }
+
+    abortStaleHologram();
+    const ctrl = new AbortController();
+    holoAbort = ctrl;
+    const job = ++state.holoJob;
+    holoRunning.add(key);
+    updateProgressPill();
+
+    let baseDataUrl;
+    try {
+      baseDataUrl = await imageUrlToDataUrl(base.photo);
+    } catch {
+      holoRunning.delete(key);
+      updateProgressPill();
+      return;
+    }
+    if (job !== state.holoJob || currentHoloKey() !== key || ctrl.signal.aborted) {
+      holoRunning.delete(key);
+      updateProgressPill();
+      return;
+    }
+
+    const queue = wanted.filter((k) => !cache.has(k) && !pending.has(k) && !failed.has(k));
+    if (priorityKey && priorityKey !== "0" && queue.includes(priorityKey)) {
+      queue.splice(queue.indexOf(priorityKey), 1);
+      queue.unshift(priorityKey);
+    }
+    if (!queue.length) {
+      holoRunning.delete(key);
+      updateProgressPill();
+      return;
+    }
+    holoQueues.set(key, queue);
+
+    if (holoCache.size > 6) {
+      for (const candidate of [...holoCache.keys()]) {
+        if (holoCache.size <= 6) break;
+        if (candidate !== key && !holoRunning.has(candidate)) {
+          holoCache.delete(candidate);
+          holoPending.delete(candidate);
+          holoFailed.delete(candidate);
+          holoQueues.delete(candidate);
+        }
+      }
+    }
+
+    const faceRefs = (state.person && state.person.face_refs) || [];
+    const outfitSummary = currentOutfitSummary();
+    const appearance = effectiveAppearance();
+    const activeWorn = state.worn.filter((g) => g.visible !== false);
+    const originalUnreplacedUpper = Boolean(
+      state.person &&
+        !state.person.id &&
+        state.person.mannequin === false &&
+        !activeWorn.some((g) => g.category === "top" || g.category === "dress" || g.category === "outer")
+    );
+    const hasOuter = Boolean(
+      originalUnreplacedUpper || (!state.comparing && activeWorn.some((g) => g.category === "outer"))
+    );
+    const requiredItems = !state.comparing
+      ? activeWorn.map((g) => ({
+          name: `${g.brand ? g.brand + " " : ""}${g.name}`.slice(0, 60),
+          category: g.category,
+          slot: garmentSlot(g),
+        }))
+      : [];
+    const workers = Math.min(3, queue.length);
+    const runWorker = async () => {
+      while (queue.length && job === state.holoJob && currentHoloKey() === key && !ctrl.signal.aborted) {
+        const angle = queue.shift();
+        if (!angle || cache.has(angle) || pending.has(angle) || failed.has(angle)) continue;
+        pending.add(angle);
+        try {
+          const res = await postJson(
+            "/api/hologram/angle",
+            {
+              photo: baseDataUrl,
+              angle,
+              face_refs: faceRefs.slice(0, 3),
+              outfit_summary: outfitSummary,
+              appearance,
+              has_outer: hasOuter,
+              required_items: requiredItems,
+            },
+            ctrl.signal
+          );
+          if (ctrl.signal.aborted) break;
+          cache.set(angle, res);
+          if (currentHoloKey() === key) {
+            const gen = renderGen;
+            await mountAngleLayer(angle, res, gen);
+            if (gen === renderGen && currentHoloKey() === key) {
+              paintSeamlessFrame();
+              updateProgressPill();
+            }
+          }
+        } catch {
+          if (!ctrl.signal.aborted) failed.add(angle);
+        } finally {
+          pending.delete(angle);
+        }
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: workers }, runWorker));
+    } finally {
+      holoRunning.delete(key);
+      holoQueues.delete(key);
+      if (holoAbort === ctrl) holoAbort = null;
+      if (currentHoloKey() === key) updateProgressPill();
+    }
+  }
+
+  function wireSeamless360Drag() {
+    const area = $("person");
+    let drag = null;
+    let vel = 0;
+    let lastMoveAt = 0;
+    let inertiaRaf = 0;
+
+    stopInertia = () => {
+      if (inertiaRaf) {
+        cancelAnimationFrame(inertiaRaf);
+        inertiaRaf = 0;
+      }
+      vel = 0;
+      area.classList.remove("coasting");
+    };
+
+    function runInertia() {
+      if (Math.abs(vel) < 0.08) {
+        stopInertia();
+        return;
+      }
+      state.yaw = (((state.yaw + vel) % 360) + 360) % 360;
+      vel *= 0.91;
+      paintSeamlessFrame();
+      inertiaRaf = requestAnimationFrame(runInertia);
+    }
+
+    area.addEventListener("pointerdown", (e) => {
+      if ((e.button !== 0 && e.pointerType === "mouse") || drag) return;
+      e.stopPropagation();
+      stopInertia();
+      area.setPointerCapture(e.pointerId);
+      area.classList.add("dragging");
+      lastMoveAt = performance.now();
+      drag = { id: e.pointerId, lastX: e.clientX, moved: false, startedScan: false };
+    });
+
+    area.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.lastX;
+      drag.lastX = e.clientX;
+      if (Math.abs(dx) > 1) {
+        drag.moved = true;
+        state.userDragged = true;
+        lastMoveAt = performance.now();
+      }
+      const step = dx * 0.72;
+      vel = step;
+      state.yaw = (((state.yaw + step) % 360) + 360) % 360;
+      paintSeamlessFrame();
+      if (drag.moved && !drag.startedScan) {
+        drag.startedScan = true;
+        const snapped = String((Math.round(state.yaw / 45) * 45) % 360);
+        ensureHologramFrames(snapped, Boolean(state.look));
+      }
+    });
+
+    const endDrag = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const didMove = drag.moved;
+      drag = null;
+      area.classList.remove("dragging");
+      if (didMove) {
+        if (performance.now() - lastMoveAt > 80) vel = 0;
+        if (Math.abs(vel) > 0.35) {
+          area.classList.add("coasting");
+          inertiaRaf = requestAnimationFrame(runInertia);
+        }
+        const snapped = String((Math.round(state.yaw / 45) * 45) % 360);
+        ensureHologramFrames(snapped, Boolean(state.look));
+      }
+    };
+    area.addEventListener("pointerup", endDrag);
+    area.addEventListener("pointercancel", endDrag);
+    area.addEventListener("dblclick", () => {
+      stopInertia();
+      state.yaw = 0;
+      state.userDragged = false;
+      state.motionIdx = 0;
+      paintSeamlessFrame();
+    });
+  }
+
+  /* ---------- layered trying-on + per-item live size recommendation ---------- */
+
+  function outfitKey(base, list) {
+    return `${base.key}|${list.filter((g) => g.visible !== false).map((g) => `${g.id}:${g.style || "auto"}`).join("+")}`;
+  }
+
+  function nextOutfit(g, worn = state.worn) {
+    // STRICT BODY-SLOT METADATA ENGINE:
+    // NEVER evict an item from a DIFFERENT body slot (e.g., wearing a hat MUST NEVER remove sunglasses, scarf, watch, or bag)!
+    const newSlot = garmentSlot(g);
+    let rest = worn.filter((w) => w.id !== g.id && garmentSlot(w) !== newSlot);
+    if (g.category === "dress") rest = rest.filter((w) => w.category !== "top" && w.category !== "bottom");
+    if (g.category === "top" || g.category === "bottom") rest = rest.filter((w) => w.category !== "dress");
+    const entry = {
+      ...g,
+      slot: newSlot,
+      acc_slot: g.category === "accessory" ? newSlot : "",
+      style: g.category === "outer" ? "open" : "auto",
+      visible: true,
+    };
+    return [...rest, entry].sort((a, b) => (ORDER[a.category] ?? 9) - (ORDER[b.category] ?? 9));
+  }
+
+  const canWear = (g) => (g.category !== "shoes" && g.category !== "legwear") || state.person.full_body;
+
+  async function wearMany(items) {
+    const ok = items.filter((g) => canWear(g) && !isWorn(g));
+    if (ok.length < items.length && items.some((g) => !canWear(g))) toast("신발은 전신 마네킹에서 신어볼 수 있습니다.");
+    if (!ok.length) {
+      clearChatProgress();
+      return;
+    }
+    await dress(ok.reduce((outfit, g) => nextOutfit(g, outfit), state.worn), ok[ok.length - 1]);
+  }
+
+  async function wear(g) {
+    if (isWorn(g)) return false;
+    if (!canWear(g)) {
+      toast("신발·하의 액세서리는 전신 마네킹이나 전신 사진에서 착용해 볼 수 있습니다.");
+      return false;
+    }
+    await dress(nextOutfit(g), g);
+    return true;
+  }
+
+  const takeOff = (g) => dress(state.worn.filter((w) => w.id !== g.id), null);
+
+  function toggleLayerVisible(g) {
+    const updated = state.worn.map((w) => (w.id === g.id ? { ...w, visible: w.visible === false } : w));
+    dress(updated, null);
+  }
+
+  function fetchLiveSizeRec(activeItems) {
+    const sjob = ++state.sizeJob;
+    // Immediately clear stale sizing from any previous outfit so saveLook NEVER attaches wrong sizes!
+    state.sizeRec = null;
+    renderSizeRec();
+    if (!activeItems.length) {
+      sizePromise = null;
+      syncLiveContext();
+      return Promise.resolve(null);
+    }
+    const p = postJson("/api/size-recommend", {
+      items: activeItems.map((g) => ({
+        name: g.name,
+        category: g.category,
+        brand: g.brand || "",
+        price: g.price || "",
+        page: g.page || "",
+      })),
+      height_cm: state.profile.height_cm || null,
+      weight_kg: state.profile.weight_kg || null,
+      fit_pref: state.profile.fit_pref || "regular",
+      appearance: effectiveAppearance(),
+    })
+      .then((res) => {
+        if (sjob !== state.sizeJob) return null;
+        state.sizeRec = res;
+        renderSizeRec();
+        syncLiveContext();
+        return res;
+      })
+      .catch(() => {
+        if (sjob === state.sizeJob) {
+          state.sizeRec = null;
+          renderSizeRec();
+        }
+        return null;
+      });
+    sizePromise = p;
+    return p;
+  }
+
+  function renderSizeRec() {
+    if ($("detail-sheet").open) renderDetailSheet();
+    fillChatDetail();
+  }
+
+  function renderDetailSheet() {
+    const active = state.worn.filter((g) => g.visible !== false);
+    if (!active.length) {
+      $("detail-body").replaceChildren(el("p", { class: "empty" }, "현재 착용 중인 의류가 없습니다."));
+      return;
+    }
+    $("detail-body").replaceChildren(...detailNodes(active));
+  }
+
+  /* One product view, used by the detail sheet and by the live chat. */
+  function detailNodes(active) {
+    const rec = state.sizeRec;
+    const perMap = new Map();
+    const catMap = new Map();
+    const normKey = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+    if (rec && Array.isArray(rec.per_item)) {
+      for (const row of rec.per_item) {
+        perMap.set(`${row.category}|${normKey(row.name)}`, row);
+        perMap.set(normKey(row.name), row);
+        if (row.brand) perMap.set(normKey(`${row.brand} ${row.name}`), row);
+        if (row.category && row.category !== "accessory" && !catMap.has(row.category)) catMap.set(row.category, row);
+      }
+    }
+    const hasMetrics = Boolean(state.profile.height_cm || state.profile.weight_kg);
+    const sizeBox = rec
+      ? el(
+          "div",
+          { class: "detail-size-box" },
+          el("span", { class: "detail-size-badge" }, `추천 ${rec.recommended_size}`),
+          el(
+            "p",
+            { class: "detail-size-summary" },
+            hasMetrics ? rec.fit_summary : `${rec.fit_summary} (키와 몸무게를 넣으면 더 정확해집니다)`
+          ),
+          rec.tip ? el("p", { class: "detail-size-tip" }, rec.tip) : null
+        )
+      : el("div", { class: "detail-size-box" }, el("p", { class: "detail-size-tip" }, "맞춤 사이즈를 계산하고 있습니다..."));
+
+    const list = el(
+      "div",
+      { class: "detail-list" },
+      ...active.map((g) => {
+        const match =
+          perMap.get(`${g.category}|${normKey(g.name)}`) ||
+          perMap.get(normKey(g.name)) ||
+          (g.brand ? perMap.get(normKey(`${g.brand} ${g.name}`)) : null) ||
+          (g.category !== "accessory" ? catMap.get(g.category) : null);
+        return el(
+          "div",
+          { class: "detail-item" },
+          el("img", { src: g.cutout, alt: "" }),
+          el(
+            "div",
+            {},
+            g.brand ? el("div", { class: "detail-item-brand" }, g.brand) : null,
+            el("strong", {}, g.name),
+            g.price ? el("div", { class: "detail-item-price" }, g.price) : null,
+            sellerLine(g) ? el("div", { class: "detail-item-meta" }, sellerLine(g)) : null,
+            match ? el("span", { class: "detail-item-size" }, `추천 ${match.recommended_size}`) : null,
+            match && match.fit_note ? el("div", { class: "detail-item-meta" }, match.fit_note) : null,
+            el("div", { class: "detail-item-actions" }, buyButton(g, "btn sm solid"))
+          )
+        );
+      })
+    );
+    return [sizeBox, list];
+  }
+
+  function openDetailSheet() {
+    renderDetailSheet();
+    if (!$("detail-sheet").open) $("detail-sheet").showModal();
+  }
+
+  function requestTryOn(base, active, signal) {
+    const layers = active.map((g) => {
+      const slot = garmentSlot(g);
+      const common = {
+        category: g.category,
+        name: g.name,
+        slot,
+        acc_slot: g.category === "accessory" ? slot : "",
+        style: g.style || "auto",
+        visible: true,
+      };
+      const hasInline = typeof g.image === "string" && g.image.startsWith("data:image/");
+      return hasInline ? { ...common, image: g.image } : { ...common, id: g.sourceId || g.id };
+    });
+    const allowExistingOuter = Boolean(
+      !base.id &&
+        base.mannequin === false &&
+        !active.some((g) => g.category === "top" || g.category === "dress" || g.category === "outer")
+    );
+    return postJson(
+      "/api/tryon",
+      {
+        ...(base.id ? { person_id: base.id } : { person: base.photo }),
+        face_refs: base.face_refs || [],
+        appearance: effectiveAppearance(),
+        layers,
+        allow_existing_outer: allowExistingOuter,
+      },
+      signal
+    );
+  }
+
+  // A render takes ~15 s, so while the customer talks we draw the likely "take that off" results ahead of time.
+  const speculative = new Map(); // outfitKey -> promise; dress() joins one already under way
+  let speculativeAbort = null;
+  function prepareRemovals(base, outfit) {
+    if (!stylist) return;
+    const ctrl = new AbortController();
+    speculativeAbort = ctrl;
+    const likely = ["headwear", "eyewear", "outer"];
+    for (const g of outfit.filter((w) => w.visible !== false && likely.includes(garmentSlot(w))).slice(0, 3)) {
+      const rest = outfit.filter((w) => w.id !== g.id);
+      const active = rest.filter((w) => w.visible !== false);
+      const key = outfitKey(base, rest);
+      if (!active.length || rendered.has(key) || speculative.has(key)) continue;
+      const job = requestTryOn(base, active, ctrl.signal)
+        .then((result) => {
+          if (result.verified !== false) keepRendered(key, result);
+          return result;
+        })
+        .finally(() => speculative.delete(key));
+      job.catch(() => {}); // unused guesses may fail silently; dress() handles the ones it joins
+      speculative.set(key, job);
+    }
+  }
+  function keepRendered(key, result) {
+    rendered.set(key, result);
+    if (rendered.size > 24) rendered.delete(rendered.keys().next().value);
+  }
+
+  async function dress(outfit, added) {
+    abortStaleHologram();
+    if (tryonAbort) {
+      tryonAbort.abort();
+      tryonAbort = null;
+    }
+    const job = ++state.job;
+    const base = state.person;
+    // While a render is in flight, "before" must stay the last outfit that was really on screen.
+    const before =
+      state.busy && state.lastShown && state.lastShown.base === base
+        ? state.lastShown
+        : { base, worn: state.worn, look: state.look, sizeRec: state.sizeRec };
+    state.lastShown = before;
+    state.worn = outfit;
+    state.comparing = false;
+    syncLiveContext();
+
+    const active = outfit.filter((g) => g.visible !== false);
+    if (!active.length) {
+      state.sizeJob++;
+      Object.assign(state, { look: null, busy: false, sizeRec: null });
+      setSweep(false);
+      clearChatProgress();
+      refresh();
+      renderPerson(true);
+      syncLiveContext();
+      return;
+    }
+
+    fetchLiveSizeRec(active);
+
+    const key = outfitKey(base, outfit);
+    if (speculativeAbort && !speculative.has(key)) speculativeAbort.abort();
+    if (rendered.has(key)) {
+      Object.assign(state, { look: rendered.get(key), busy: false });
+      await renderPerson(true);
+      setSweep(false);
+      clearChatProgress();
+      refresh();
+      syncLiveContext();
+      ensureHologramFrames("", true);
+      prepareRemovals(base, outfit);
+      tellFitted(true);
+      return;
+    }
+
+    state.busy = true;
+    refresh(added);
+    setSweep(true);
+    const ctrl = new AbortController();
+    tryonAbort = ctrl;
+    try {
+      const result = await (speculative.get(key) || requestTryOn(base, active, ctrl.signal));
+      if (job !== state.job || ctrl.signal.aborted) return;
+      if (tryonAbort === ctrl) tryonAbort = null;
+      const verified = result.verified !== false;
+      if (verified) {
+        keepRendered(key, result);
+      }
+      Object.assign(state, { look: result, busy: false });
+      await renderPerson(true);
+      setSweep(false);
+      clearChatProgress();
+      refresh();
+      syncLiveContext();
+      if (verified) {
+        ensureHologramFrames("", true);
+        prepareRemovals(base, outfit);
+      } else {
+        const issues = [
+          ...(Array.isArray(result.missing_items) ? result.missing_items : []),
+          ...(Array.isArray(result.hallucinated_items) ? result.hallucinated_items : []),
+        ];
+        const detail = issues.length ? ` (${issues.join(", ")})` : "";
+        toast(`착용 검증을 통과하지 못한 항목이 있습니다${detail}. 다시 시도해 주세요.`);
+      }
+      tellFitted(verified);
+    } catch (err) {
+      if (tryonAbort === ctrl) tryonAbort = null;
+      if (job !== state.job || ctrl.signal.aborted) return;
+      state.sizeJob++;
+      const validIds = new Set(wardrobe().map((w) => w.id));
+      const safeBeforeWorn = before.worn.filter((w) => validIds.has(w.id));
+      if (safeBeforeWorn.length !== before.worn.length) {
+        // Avoid stale visual/state desync when a deleted garment's takeOff failed!
+        const fallbackKey = outfitKey(base, safeBeforeWorn);
+        const cachedLook = safeBeforeWorn.length ? rendered.get(fallbackKey) || null : null;
+        Object.assign(state, {
+          worn: cachedLook ? safeBeforeWorn : [],
+          look: cachedLook,
+          sizeRec: null,
+          busy: false,
+        });
+        if (cachedLook) fetchLiveSizeRec(safeBeforeWorn.filter((g) => g.visible !== false));
+      } else {
+        Object.assign(state, { worn: before.worn, look: before.look, sizeRec: before.sizeRec, busy: false });
+      }
+      setSweep(false);
+      clearChatProgress();
+      refresh();
+      renderPerson(false);
+      syncLiveContext();
+      if (stylist) stylist.send({ type: "fitted", ok: false });
+      toast(err.message);
+    }
+  }
+
+  function refresh(pending) {
+    const active = state.worn.filter((g) => g.visible !== false);
+    const latest = pending || active[active.length - 1];
+    let titleText = "";
+    if (state.busy) {
+      titleText = pending ? `${objectOf(pending.name)} 입히는 중` : "코디를 맞추는 중";
+    } else if (active.length === 1) {
+      titleText = `${latest.brand ? latest.brand + " " : ""}${latest.name}`;
+    } else if (active.length > 1) {
+      titleText = `${latest.brand ? latest.brand + " " : ""}${latest.name} 외 ${active.length - 1}건`;
+    } else {
+      titleText = state.person && state.person.id
+        ? "내 마네킹을 만들고 옷을 입혀보세요"
+        : "입어볼 옷을 골라보세요";
+    }
+    $("card-title").textContent = titleText;
+
+    $("open-detail").hidden = !active.length || state.busy;
+    $("compare").hidden = !state.look || state.busy;
+    $("compare").textContent = state.comparing ? "입은 모습" : "원래 모습";
+    $("save").hidden = !state.look || state.busy;
+    $("share").hidden = !state.look || state.busy;
+    renderSizeRec();
+
+    $("layers").replaceChildren(
+      ...state.worn.map((g) => {
+        const hiddenLayer = g.visible === false;
+        return el("div", { class: `layer${hiddenLayer ? " muted" : ""}` },
+          el("button", {
+            type: "button",
+            class: "layer-toggle",
+            title: hiddenLayer ? `${g.name} 다시 보이기` : `${g.name} 잠시 숨기기`,
+            "aria-label": hiddenLayer ? `${g.name} 다시 보이기` : `${g.name} 숨기기`,
+            on: { click: () => toggleLayerVisible(g) },
+          }, el("img", { src: g.cutout, alt: "", decoding: "sync" })),
+          el("span", { class: "layer-eye", "aria-hidden": "true" }, icon(hiddenLayer ? "eye-off" : "eye")),
+          el("button", {
+            type: "button",
+            class: "layer-del",
+            title: `${g.name} 벗기`,
+            "aria-label": `${g.name} 벗기`,
+            on: { click: () => takeOff(g) },
+          }, icon("close"))
+        );
+      })
+    );
+    $("callouts").replaceChildren(
+      ...state.worn.map((g) => {
+        const hiddenLayer = g.visible === false;
+        return el("div", { class: `callout${hiddenLayer ? " muted" : ""}` },
+          el("button", {
+            type: "button",
+            class: "callout-body",
+            on: { click: () => toggleLayerVisible(g) },
+          }, el("img", { src: g.cutout, alt: "" }), el("span", {}, hiddenLayer ? `${g.name} (숨김)` : g.name)),
+          el("button", { type: "button", "aria-label": `${g.name} 벗기`, on: { click: () => takeOff(g) } }, icon("close"))
+        );
+      })
+    );
+    for (const [i, g] of visible().entries()) {
+      const cell = $("grid").children[i];
+      if (cell) cell.classList.toggle("on", isWorn(g));
+    }
+    placeItems();
+    requestAnimationFrame(startLayersGlide);
+  }
+
+  /* ---------- smooth ping-pong auto-glide for overflowing worn layers tray (스르르륵 루핑) ---------- */
+
+  let glideRaf = 0;
+  let glidePausedUntil = 0;
+  let glideDir = 1;
+  let glidePos = 0;
+  let glideLastTs = 0;
+  let glideMouseHover = false;
+  let glideTouching = false;
+  let glideWired = false;
+
+  function wireLayersGlide() {
+    if (glideWired) return;
+    glideWired = true;
+    const tray = $("layers");
+    const pause = (ms) => {
+      glidePausedUntil = Math.max(glidePausedUntil, performance.now() + ms);
+    };
+    tray.addEventListener("pointerenter", (e) => {
+      if (e.pointerType === "mouse") glideMouseHover = true;
+    });
+    tray.addEventListener("pointerleave", (e) => {
+      if (e.pointerType === "mouse") {
+        glideMouseHover = false;
+        glidePos = tray.scrollLeft;
+        pause(1200);
+      }
+    });
+    tray.addEventListener("touchstart", () => { glideTouching = true; }, { passive: true });
+    const endTouch = () => {
+      glideTouching = false;
+      glidePos = tray.scrollLeft;
+      pause(1500);
+    };
+    tray.addEventListener("touchend", endTouch, { passive: true });
+    tray.addEventListener("touchcancel", endTouch, { passive: true });
+    tray.addEventListener("wheel", () => {
+      glidePos = tray.scrollLeft;
+      pause(1800);
+    }, { passive: true });
+  }
+
+  function startLayersGlide() {
+    wireLayersGlide();
+    const tray = $("layers");
+    if (glideRaf) {
+      cancelAnimationFrame(glideRaf);
+      glideRaf = 0;
+    }
+    // Remove .gliding BEFORE measuring to prevent padding-inline hysteresis!
+    tray.classList.remove("gliding");
+    const maxScroll = Math.max(0, tray.scrollWidth - tray.clientWidth);
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (maxScroll <= 4) {
+      tray.scrollLeft = 0;
+      glidePos = 0;
+      return;
+    }
+    tray.classList.add("gliding");
+    if (reduced) return;
+    glidePos = Math.min(tray.scrollLeft, Math.max(0, tray.scrollWidth - tray.clientWidth));
+    glideDir = 1;
+    glideLastTs = performance.now();
+    glidePausedUntil = glideLastTs + 900;
+
+    const step = (now) => {
+      const limit = Math.max(0, tray.scrollWidth - tray.clientWidth);
+      if (limit <= 4) {
+        tray.classList.remove("gliding");
+        glideRaf = 0;
+        return;
+      }
+      const dt = Math.min(0.06, Math.max(0, (now - glideLastTs) / 1000));
+      glideLastTs = now;
+      const focused = tray.matches(":focus-within");
+      if (!glideMouseHover && !glideTouching && !focused && now >= glidePausedUntil) {
+        glidePos += glideDir * 28 * dt;
+        if (glidePos >= limit) {
+          glidePos = limit;
+          glideDir = -1;
+          glidePausedUntil = now + 1200;
+        } else if (glidePos <= 0) {
+          glidePos = 0;
+          glideDir = 1;
+          glidePausedUntil = now + 1200;
+        }
+        tray.scrollLeft = glidePos;
+      } else {
+        glidePos = tray.scrollLeft;
+      }
+      glideRaf = requestAnimationFrame(step);
+    };
+    glideRaf = requestAnimationFrame(step);
+  }
+
+  /* ---------- bringing clothes in ---------- */
+
+  function importView(view, text) {
+    $("import-form").hidden = view !== "form";
+    $("import-pick").hidden = view !== "pick";
+    $("import-busy").hidden = view !== "busy";
+    $("import-status").textContent = text || "";
+    if (view !== "form") $("import-error").hidden = true;
+  }
+
+  function importFailed(err) {
+    importView("form");
+    $("import-error").textContent = err.message;
+    $("import-error").hidden = false;
+  }
+
+  let importRun = 0;
+  async function importFrom({ file, url, title, page, referer, brand, price, retailer, silent, allowSearchFallback = true }) {
+    const run = ++importRun;
+    if (!$("import-sheet").open) {
+      document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+      $("import-sheet").showModal();
+    }
+    importView("busy", "상품·브랜드·가격 정보를 분석하고 있습니다");
+    try {
+      const form = new FormData();
+      if (file) form.append("file", file, "image");
+      else form.append("url", url);
+      form.append("title", (title || "").slice(0, 200));
+      if (referer) form.append("referer", String(referer).slice(0, 2000));
+      if (page) form.append("page", String(page).slice(0, 2000));
+      if (brand) form.append("brand", String(brand).slice(0, 60));
+      if (price) form.append("price", String(price).slice(0, 40));
+      if (retailer) form.append("retailer", String(retailer).slice(0, 60));
+      if (!allowSearchFallback) form.append("allow_search_fallback", "false");
+      const found = await api("/api/import/detect", { method: "POST", body: form });
+      if (run !== importRun) return;
+      const source = {
+        brand: found.brand || brand || "",
+        price: found.price || price || "",
+        retailer: found.retailer || retailer || "",
+        page: found.page || page || url || "",
+      };
+      if (found.items.length === 1) {
+        await addGarment(found.items[0], source, run);
+        return;
+      }
+      $("picks").replaceChildren(
+        ...found.items.map((item) =>
+          el("button", { type: "button", on: { click: () => addGarment(item, source, run).catch(importFailed) } },
+            el("img", { src: item.crop, alt: "" }), item.name)
+        )
+      );
+      importView("pick");
+    } catch (err) {
+      if (run === importRun && !silent) importFailed(err);
+      throw err;
+    }
+  }
+
+  async function addGarment(item, source, run) {
+    importView("busy", `${objectOf(item.name)} 준비하고 있습니다`);
+    const made = await postJson("/api/import/extract", {
+      crop: item.crop, name: item.name, category: item.category, clean: item.clean,
+    });
+    if (run !== importRun) return;
+    const g = {
+      id: `mine-${Date.now()}`,
+      mine: true,
+      name: item.name,
+      brand: item.brand || source.brand || "",
+      retailer: item.retailer || source.retailer || "",
+      category: item.category,
+      slot: item.slot || garmentSlot(item),
+      acc_slot: item.acc_slot || inferAccSlot(item),
+      color: item.color,
+      image: made.image,
+      cutout: made.cutout,
+      price: onePrice(item.price || source.price),
+      page: safeHttpUrl(source.page),
+    };
+    state.mine = [g, ...state.mine].slice(0, 36);
+    store("mine", state.mine);
+    state.cat = "all";
+    state.focus = 0;
+    renderCats();
+    renderWardrobe();
+    syncLiveContext();
+    $("import-sheet").close();
+    wear(g);
+  }
+
+  const quiet = () => {};
+  const importImage = (file, meta) => importFrom({ file, ...meta }).catch(quiet);
+
+  async function importBySearch(query) {
+    const run = ++importRun;
+    if (!$("import-sheet").open) {
+      document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+      $("import-sheet").showModal();
+    }
+    importView("busy", `인터넷에서 '${query}' 실제 상품을 찾는 중`);
+    try {
+      const found = await postJson("/api/import/search", {
+        query: query.slice(0, 160),
+        appearance: effectiveAppearance(),
+      });
+      if (run !== importRun) return;
+      if (!isSafeRasterDataUrl(found.image) || !isSafeRasterDataUrl(found.cutout)) {
+        throw new Error("상품 이미지를 안전하게 불러오지 못했습니다. 다시 시도해 주세요.");
+      }
+      const g = {
+        id: `search-${Date.now()}`,
+        mine: true,
+        name: String(found.name || query).slice(0, 40),
+        brand: String(found.brand || "").slice(0, 32),
+        category: VALID_CATS.has(found.category) ? found.category : "outer",
+        slot: String(found.slot || ""),
+        acc_slot: String(found.acc_slot || ""),
+        color: String(found.color || "").slice(0, 20),
+        price: onePrice(found.price),
+        retailer: String(found.retailer || "").slice(0, 40),
+        page: safeHttpUrl(found.page),
+        image: found.image,
+        cutout: found.cutout,
+      };
+      state.mine = [g, ...state.mine].slice(0, 36);
+      store("mine", state.mine);
+      state.cat = "all";
+      state.focus = 0;
+      renderCats();
+      renderWardrobe();
+      syncLiveContext();
+      $("import-sheet").close();
+      wear(g);
+    } catch (err) {
+      if (run === importRun) importFailed(err);
+    }
+  }
+
+  function openImport() {
+    importRun++;
+    importView("form");
+    $("import-error").hidden = true;
+    $("capture-tab-btn").hidden = !state.inExtension;
+    if (!$("import-sheet").open) $("import-sheet").showModal();
+  }
+
+  function wireImport() {
+    const touch = matchMedia("(pointer: coarse)").matches;
+    if (touch) {
+      $("dropbox-main").textContent = "캡처한 상품 화면 고르기";
+      $("dropbox-sub").textContent = "쇼핑 앱에서 화면을 캡처한 뒤 사진첩에서 고르세요.";
+    }
+    $("open-import").addEventListener("click", openImport);
+    $("capture-tab-btn").addEventListener("click", () => {
+      if (parent !== window && extensionOrigin) {
+        importView("busy", "현재 쇼핑 화면을 캡처하고 있습니다");
+        parent.postMessage({ type: "atelier:capture-active" }, extensionOrigin);
+      }
+    });
+    $("import-file").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (file) importImage(file);
+    });
+    $("paste-btn").hidden = !(navigator.clipboard && navigator.clipboard.read);
+    $("paste-btn").addEventListener("click", async () => {
+      try {
+        for (const item of await navigator.clipboard.read()) {
+          const type = item.types.find((t) => t.startsWith("image/"));
+          if (type) return importImage(await item.getType(type));
+        }
+        const url = extractUrl(await navigator.clipboard.readText());
+        if (url) return importFrom({ url }).catch(quiet);
+        throw new Error("복사된 이미지가 없습니다. 상품 이미지를 먼저 복사해 주세요.");
+      } catch (err) {
+        importFailed(err.name === "NotAllowedError" ? new Error("클립보드 접근이 막혀 있습니다. Ctrl+V 또는 파일 선택을 이용해 주세요.") : err);
+      }
+    });
+    $("url-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const raw = $("url-input").value.trim();
+      const url = extractUrl(raw);
+      if (url) importFrom({ url }).catch(quiet);
+      else if (raw.length >= 2) importBySearch(raw).catch(quiet);
+      else importFailed(new Error("상품 링크(https://) 또는 브랜드·상품명을 2글자 이상 입력해 주세요."));
+    });
+
+    document.addEventListener("paste", (e) => {
+      if ($("photo-sheet").open) return;
+      const file = [...e.clipboardData.files].find((f) => f.type.startsWith("image/"));
+      if (file) {
+        e.preventDefault();
+        importImage(file);
+        return;
+      }
+      const url = extractUrl(e.clipboardData.getData("text"));
+      if (!(e.target instanceof HTMLInputElement) && url) importFrom({ url }).catch(quiet);
+    });
+
+    let depth = 0;
+    const carries = (e) => [...e.dataTransfer.types].some((t) => t === "Files" || t === "text/uri-list");
+    document.addEventListener("dragenter", (e) => { if (carries(e)) { depth++; $("drop").hidden = false; } });
+    document.addEventListener("dragleave", () => { depth = Math.max(0, depth - 1); if (!depth) $("drop").hidden = true; });
+    document.addEventListener("dragover", (e) => { if (carries(e)) e.preventDefault(); });
+    document.addEventListener("drop", (e) => {
+      if (!carries(e)) return;
+      e.preventDefault();
+      depth = 0;
+      $("drop").hidden = true;
+      const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/"));
+      if (files.length && $("photo-sheet").open) {
+        buildFromFileList(files);
+        return;
+      }
+      if (files.length) return importImage(files[0]);
+      const doc = new DOMParser().parseFromString(e.dataTransfer.getData("text/html"), "text/html");
+      const img = doc.querySelector("img[src^='http']");
+      const url = img ? img.getAttribute("src") : e.dataTransfer.getData("text/uri-list").split("\n")[0];
+      if (url) {
+        try {
+          if (new URL(url, location.href).origin === location.origin) return;
+        } catch {
+          return;
+        }
+        importFrom({ url }).catch(quiet);
+      }
+    });
+
+    addEventListener("message", async (e) => {
+      if (!extensionOrigin || e.origin !== extensionOrigin || !e.data) return;
+      state.inExtension = true;
+      if (e.data.type === "atelier:ping") {
+        if (parent !== window) parent.postMessage({ type: "atelier:ready" }, extensionOrigin);
+        return;
+      }
+      if (e.data.type !== "atelier:import") return;
+      const seq = importRun + 1;
+      const { url, shot, cropped, minDim, title, page, brand, price, retailer } = e.data;
+      const meta = { title, page, brand, price, retailer };
+      const preferShot = Boolean(shot && (!url || (cropped && (minDim || 0) >= 320)));
+      if (preferShot) {
+        try {
+          await importFrom({ file: dataUrlToBlob(shot), ...meta, silent: Boolean(url) });
+          return;
+        } catch (err) {
+          if (importRun !== seq) return;
+          if (url) {
+            await importFrom({ url, ...meta, referer: page }).catch(quiet);
+            return;
+          }
+          importFailed(err);
+          return;
+        }
+      }
+      if (url) {
+        try {
+          await importFrom({ url, ...meta, referer: page, silent: Boolean(shot), allowSearchFallback: !shot });
+          return;
+        } catch (err) {
+          if (importRun !== seq) return;
+          if (shot) {
+            try {
+              await importFrom({ file: dataUrlToBlob(shot), ...meta });
+            } catch (shotErr) {
+              if (importRun === seq + 1) importFailed(shotErr);
+            }
+            return;
+          }
+          importFailed(err);
+          return;
+        }
+      }
+      if (shot) {
+        try {
+          await importFrom({ file: dataUrlToBlob(shot), ...meta });
+        } catch (err) {
+          if (importRun === seq) importFailed(err);
+        }
+        return;
+      }
+      openImport();
+      importFailed(new Error("이 페이지에서는 화면 캡처를 허용하지 않습니다. 이미지를 복사해 붙여넣어 주세요."));
+    });
+    if (parent !== window && extensionOrigin) {
+      state.inExtension = true;
+      parent.postMessage({ type: "atelier:ready" }, extensionOrigin);
+    }
+  }
+
+  /* ---------- Card-Guided Avatar Capture Wizard & Persistent Appearance Profile ---------- */
+
+  const wizBlobs = { front: null, left: null, right: null };
+  const wizObjUrls = [];
+  let wizStep = 0;
+  let camStream = null;
+  let camFacing = "user";
+  let camCountdown = null;
+  let camReqId = 0;
+
+  function renderProfileInputs() {
+    $("prof-name").value = state.profile.name || "";
+    $("prof-height").value = state.profile.height_cm || "";
+    $("prof-weight").value = state.profile.weight_kg || "";
+    renderTaste("brands");
+    renderTaste("colors");
+    $("prof-gender").querySelectorAll("button").forEach((b) =>
+      b.setAttribute("aria-pressed", String(b.dataset.gender === (state.profile.gender || "")))
+    );
+    $("fit-pref").querySelectorAll("button").forEach((b) =>
+      b.setAttribute("aria-pressed", String(b.dataset.fit === (state.profile.fit_pref || "regular")))
+    );
+  }
+
+  /* Favourite brands and colours as hashtags: type and press Enter, or tap a suggestion. */
+  const TASTES = {
+    brands: { label: "좋아하는 브랜드", hint: "#브랜드 입력", ideas: ["로로피아나", "디올", "셀린느", "막스마라", "에르메스", "더로우", "샤넬"] },
+    colors: { label: "좋아하는 컬러", hint: "#컬러 입력", ideas: ["블랙", "아이보리", "카멜", "네이비", "그레이", "버건디", "블루"] },
+  };
+  const SWATCH = { 블랙: "black", 아이보리: "ivory", 카멜: "camel", 네이비: "navy", 그레이: "grey", 버건디: "burgundy", 블루: "blue" };
+
+  function setTaste(key, tags, focus) {
+    state.profile[key] = tags;
+    store("profile", state.profile);
+    renderTaste(key);
+    if (focus) $(`taste-${key}`).querySelector("input").focus();
+    syncLiveContext();
+  }
+  function addTaste(key, raw, focus) {
+    const have = state.profile[key] || [];
+    const more = String(raw).split(/[#,\n]+/).map((x) => x.trim().replace(/\s+/g, " ").slice(0, 20)).filter((x) => x && !have.includes(x));
+    if (more.length) setTaste(key, [...have, ...new Set(more)].slice(0, 8), focus);
+  }
+  function renderTaste(key) {
+    const { label, hint, ideas } = TASTES[key];
+    const tags = Array.isArray(state.profile[key]) ? state.profile[key] : [];
+    const dot = (x) => (key === "colors" && SWATCH[x] ? el("i", { class: `dot ${SWATCH[x]}` }) : null);
+    const input = el("input", { type: "text", maxlength: "40", placeholder: tags.length ? "추가" : hint, "aria-label": `${label} 추가`, enterkeyhint: "done" });
+    input.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Enter" || e.key === ",") {
+        e.preventDefault();
+        addTaste(key, input.value, true);
+      } else if (e.key === "Backspace" && !input.value && tags.length) setTaste(key, tags.slice(0, -1), true);
+    });
+    input.addEventListener("change", () => addTaste(key, input.value, false));
+    $(`taste-${key}`).replaceChildren(
+      el("p", { class: "taste-label" }, label),
+      el(
+        "div",
+        { class: "taste-box" },
+        ...tags.map((x) =>
+          el("button", { type: "button", class: "tag", "aria-label": `${x} 빼기`, on: { click: () => setTaste(key, tags.filter((y) => y !== x)) } }, dot(x), `#${x}`, el("span", { "aria-hidden": "true" }, "×"))
+        ),
+        tags.length < 8 ? input : null
+      ),
+      el(
+        "div",
+        { class: "taste-ideas" },
+        ...ideas.filter((x) => !tags.includes(x)).map((x) => el("button", { type: "button", on: { click: () => addTaste(key, x) } }, dot(x), `#${x}`))
+      )
+    );
+  }
+
+  /* ---------- backdrop: a different scene on every visit, or whatever the customer asks for ---------- */
+
+  const SCENES = ["terrace", "lake", "pearl", "skyline", "pink"];
+  let roomImage = "/assets/terrace_tall.jpg"; // what the share image stands in
+  let sceneNow = "";
+  function showRoom(scene, image) {
+    const old = document.querySelector(".room:not(.leaving)");
+    const room = el("div", { class: "room", "aria-hidden": "true" });
+    if (image) {
+      room.classList.add("custom");
+      room.style.backgroundImage = `url("${image}")`;
+    } else room.classList.add(scene);
+    sceneNow = scene;
+    roomImage = image || `/assets/${scene}_tall.jpg`;
+    old.before(room);
+    old.classList.add("leaving");
+    setTimeout(() => old.remove(), 900);
+  }
+  async function changeBackdrop(scene, image) {
+    if (image) {
+      if (!isSafeRasterDataUrl(image)) return;
+      const img = new Image();
+      img.src = image;
+      await img.decode().catch(() => {});
+      showRoom("custom", image);
+      return;
+    }
+    const next = SCENES.includes(scene) ? scene : SCENES.filter((x) => x !== sceneNow)[Math.floor(Math.random() * (SCENES.length - (SCENES.includes(sceneNow) ? 1 : 0)))];
+    const img = new Image();
+    img.src = `/assets/${next}_${matchMedia("(max-width: 820px)").matches && !document.body.matches(".talking, .closet-open") ? "tall" : "wide"}.jpg`;
+    await img.decode().catch(() => {});
+    showRoom(next);
+    store("scene", next);
+  }
+
+  function renderAppearanceCard() {
+    const card = $("appearance-card");
+    const app = effectiveAppearance();
+    const tags = [
+      state.profile.name ? `이름: ${state.profile.name}` : "",
+      app.gender_presentation ? `성별: ${app.gender_presentation}` : "",
+      app.personal_color ? `퍼스널컬러: ${app.personal_color}` : "",
+      app.skin_tone ? `피부톤: ${app.skin_tone}` : "",
+      app.hair_style ? `헤어: ${app.hair_style}` : "",
+      app.build_summary ? `체형: ${app.build_summary}` : "",
+    ].filter(Boolean);
+    if (!tags.length) {
+      card.hidden = true;
+      return;
+    }
+    $("app-tags").replaceChildren(...tags.map((t) => el("span", { class: "app-tag" }, t)));
+    card.hidden = false;
+  }
+
+  function saveProfileFromInputs() {
+    const nextName = $("prof-name").value.trim().slice(0, 24);
+    const h = parseInt($("prof-height").value, 10);
+    const w = parseInt($("prof-weight").value, 10);
+    const nextH = h >= 120 && h <= 220 ? h : null;
+    const nextW = w >= 30 && w <= 180 ? w : null;
+    const changed =
+      nextName !== (state.profile.name || "") ||
+      nextH !== state.profile.height_cm ||
+      nextW !== state.profile.weight_kg;
+    state.profile.name = nextName;
+    state.profile.height_cm = nextH;
+    state.profile.weight_kg = nextW;
+    store("profile", state.profile);
+    renderAppearanceCard();
+    if (changed) {
+      const active = state.worn.filter((g) => g.visible !== false);
+      if (active.length) fetchLiveSizeRec(active);
+      syncLiveContext();
+    }
+  }
+
+  function syncAvatarModeUI() {
+    const isMannequin = state.avatarMode === "mannequin";
+    $("avatar-mode").querySelectorAll("button").forEach((b) =>
+      b.setAttribute("aria-pressed", String(b.dataset.mode === state.avatarMode))
+    );
+    $("start-wizard").querySelector("span").textContent = isMannequin
+      ? "아바타 자동 가이드 촬영 시작"
+      : "원본 사진 1장 촬영하기";
+    $("file-mode-hint").textContent = isMannequin
+      ? "정면 1장만 골라도 되며, 좌·우까지 최대 3장을 한 번에 고르면 얼굴 정확도가 올라갑니다."
+      : "원본 사진 그대로 입혀보려면 상반신 이상 나온 사진 1장을 골라 주세요.";
+    $("photo-file-input").multiple = isMannequin;
+  }
+
+  function clearWizardCountdown() {
+    if (camCountdown) {
+      clearInterval(camCountdown);
+      camCountdown = null;
+    }
+    $("cam-count").hidden = true;
+  }
+
+  function resetWizardBlobs() {
+    wizBlobs.front = null;
+    wizBlobs.left = null;
+    wizBlobs.right = null;
+    wizObjUrls.forEach((u) => URL.revokeObjectURL(u));
+    wizObjUrls.length = 0;
+    $("wiz-thumbs").replaceChildren();
+    $("wiz-thumbs").hidden = true;
+    $("wiz-finish-now").hidden = true;
+  }
+
+  function renderWizardStep() {
+    const card = WIZARD_CARDS[wizStep] || WIZARD_CARDS[0];
+    const isSingle = state.avatarMode === "original";
+    $("wiz-steps").hidden = isSingle;
+    $("wiz-steps").querySelectorAll(".wiz-step").forEach((node) => {
+      const idx = Number(node.dataset.wstep);
+      node.classList.toggle("active", idx === wizStep);
+      node.classList.toggle("done", idx < wizStep);
+    });
+    $("wiz-title").textContent = isSingle ? "정면 사진 촬영" : card.title;
+    $("wiz-desc").textContent = isSingle
+      ? "상반신 또는 전신이 잘 나오도록 맞춰 촬영해 주세요."
+      : card.desc;
+    const guide = $("cam-guide");
+    guide.className = `cam-guide${!isSingle && card.guideClass ? " " + card.guideClass : ""}`;
+    $("wiz-finish-now").hidden = isSingle || !wizBlobs.front;
+  }
+
+  function appendWizardThumb(label, blob) {
+    const url = URL.createObjectURL(blob);
+    wizObjUrls.push(url);
+    $("wiz-thumbs").append(el("div", { class: "wiz-thumb" }, el("img", { src: url, alt: label }), el("span", {}, label)));
+    $("wiz-thumbs").hidden = false;
+  }
+
+  function stopWizardCamera() {
+    camReqId++;
+    clearWizardCountdown();
+    wizCapturing = false;
+    if (camStream) {
+      camStream.getTracks().forEach((t) => t.stop());
+      camStream = null;
+    }
+    $("cam-video").srcObject = null;
+    $("wizard-box").hidden = true;
+    $("photo-entry").hidden = false;
+    resetWizardBlobs();
+  }
+
+  async function startWizard() {
+    if (avatarBuilding) return;
+    if (stylist && stylist.camStream) {
+      stylist.stopCamera($("live-cam-video"));
+      $("live-cam-wrap").hidden = true;
+      $("live-cam-btn").setAttribute("aria-pressed", "false");
+    }
+    clearWizardCountdown();
+    resetWizardBlobs();
+    wizStep = 0;
+    renderWizardStep();
+    $("photo-error").hidden = true;
+    $("photo-entry").hidden = true;
+    $("wizard-box").hidden = false;
+    await openWizardCameraStream(false);
+  }
+
+  async function openWizardCameraStream(isFlip = false) {
+    const reqId = ++camReqId;
+    const prevFacing = camFacing === "user" ? "environment" : "user";
+    if (camStream) {
+      camStream.getTracks().forEach((t) => t.stop());
+      camStream = null;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: camFacing, width: { ideal: 1080 }, height: { ideal: 1440 } },
+        audio: false,
+      });
+      if (reqId !== camReqId || !$("photo-sheet").open || $("wizard-box").hidden) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      camStream = stream;
+      $("cam-video").srcObject = stream;
+      await $("cam-video").play();
+      if (reqId !== camReqId || !$("photo-sheet").open || $("wizard-box").hidden) {
+        stopWizardCamera();
+        return;
+      }
+      $("wizard-box").querySelector(".cam-frame").classList.toggle("rear", camFacing !== "user");
+    } catch {
+      if (reqId !== camReqId) return;
+      if (isFlip) {
+        camFacing = prevFacing;
+        toast("다른 카메라를 찾지 못해 현재 카메라를 유지합니다.");
+        await openWizardCameraStream(false);
+        return;
+      }
+      stopWizardCamera();
+      $("photo-error").textContent = "카메라를 열 수 없습니다. 브라우저에서 카메라 권한을 허용하거나 사진 파일을 골라 주세요.";
+      $("photo-error").hidden = false;
+    }
+  }
+
+  async function captureVideoToBlob(videoEl) {
+    if (!videoEl.videoWidth || !videoEl.videoHeight) throw new Error("카메라 화면이 준비되지 않았습니다.");
+    const canvas = el("canvas", { width: videoEl.videoWidth, height: videoEl.videoHeight });
+    canvas.getContext("2d").drawImage(videoEl, 0, 0);
+    return await new Promise((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("촬영에 실패했습니다."))), "image/jpeg", 0.92)
+    );
+  }
+
+  async function snapWizardStep() {
+    if (wizCapturing || avatarBuilding) return;
+    clearWizardCountdown();
+    wizCapturing = true;
+    try {
+      const blob = await captureVideoToBlob($("cam-video"));
+      const card = WIZARD_CARDS[wizStep];
+      wizBlobs[card.slot] = blob;
+      appendWizardThumb(card.label, blob);
+
+      if (state.avatarMode === "original" || wizStep >= WIZARD_CARDS.length - 1) {
+        const f = wizBlobs.front;
+        const l = wizBlobs.left;
+        const r = wizBlobs.right;
+        wizCapturing = false;
+        await buildMannequinFromBlobs(f, l, r, state.avatarMode);
+        return;
+      }
+      wizStep++;
+      renderWizardStep();
+    } finally {
+      wizCapturing = false;
+    }
+  }
+
+  async function buildFromFileList(files) {
+    const list = [...files].filter((f) => f.type.startsWith("image/")).slice(0, 3);
+    if (!list.length) return;
+    await buildMannequinFromBlobs(list[0], list[1] || null, list[2] || null, state.avatarMode);
+  }
+
+  function setPerson(p) {
+    state.job++;
+    Object.assign(state, {
+      person: { ...p, key: p.id || `me-${Date.now()}` },
+      worn: [],
+      look: null,
+      sizeRec: null,
+      busy: false,
+      comparing: false,
+      yaw: 0,
+      userDragged: false,
+      motionIdx: 0,
+    });
+    setSweep(false);
+    renderAppearanceCard();
+    state.focus = 0;
+    renderWardrobe();
+    refresh();
+    renderPerson(true);
+    syncLiveContext();
+    if (stylist && !stylist.camStream) sendLook();
+    $("models").replaceChildren(
+      ...state.models.map((m) =>
+        el("button", { type: "button", "aria-pressed": String(state.person.id === m.id), "aria-label": m.name, on: { click: () => { store("person", { id: m.id }); setPerson(m); $("photo-sheet").close(); } } },
+          el("img", { src: m.photo, alt: "", loading: "lazy" }))
+      ),
+      ...(state.prevPerson && state.prevPerson.photo
+        ? [el("button", { type: "button", "aria-pressed": "false", "aria-label": "이전에 만든 내 마네킹", on: { click: () => { const mine = state.prevPerson; store("person", mine); setPerson(mine); $("photo-sheet").close(); } } }, el("img", { src: state.prevPerson.photo, alt: "" }))]
+        : [])
+    );
+    $("forget").hidden = Boolean(p.id);
+  }
+
+  async function buildMannequinFromBlobs(front, left, right, forceMode) {
+    if (avatarBuilding) return;
+    stopWizardCamera();
+    saveProfileFromInputs();
+    if (!front) {
+      $("photo-error").textContent = "정면 사진을 먼저 촬영하거나 골라 주세요.";
+      $("photo-error").hidden = false;
+      return;
+    }
+    avatarBuilding = true;
+    const mode = forceMode || state.avatarMode;
+    $("photo-form").hidden = true;
+    $("photo-busy").hidden = false;
+    $("photo-busy-text").textContent = mode === "mannequin"
+      ? "내 피부톤·헤어스타일·얼굴을 기억하고 흰 티·청바지 전신 마네킹을 생성하고 있습니다"
+      : "내 피부톤·헤어스타일을 분석하고 사진을 준비하고 있습니다";
+    $("photo-error").hidden = true;
+    try {
+      const form = new FormData();
+      form.append("file", front, "front.jpg");
+      if (mode === "mannequin" && left) form.append("file_left", left, "left.jpg");
+      if (mode === "mannequin" && right) form.append("file_right", right, "right.jpg");
+      form.append("mode", mode);
+      if (state.profile.height_cm) form.append("height_cm", String(state.profile.height_cm));
+      if (state.profile.weight_kg) form.append("weight_kg", String(state.profile.weight_kg));
+      const p = await api("/api/avatar/create", { method: "POST", body: form });
+      store("person", p);
+      const outfit = state.worn;
+      setPerson(p);
+      $("photo-sheet").close();
+      const appSummary = p.appearance && p.appearance.personal_color ? ` (${p.appearance.personal_color} 기억 완료)` : "";
+      toast(mode === "mannequin"
+        ? `내 전신 마네킹이 완성되었습니다${appSummary}. 좌우로 드래그해 360도 돌려보세요.`
+        : `내 사진이 적용되었습니다${appSummary}.`);
+      const keep = outfit.filter((g) => (g.category !== "shoes" && g.category !== "legwear") || p.full_body);
+      if (keep.length) dress(keep, null);
+      else ensureHologramFrames("", false);
+    } catch (err) {
+      $("photo-error").textContent = err.message;
+      $("photo-error").hidden = false;
+    } finally {
+      avatarBuilding = false;
+      $("photo-form").hidden = false;
+      $("photo-busy").hidden = true;
+    }
+  }
+
+  /* ---------- saved looks with per-item size recommendations & buy links ---------- */
+
+  async function saveLook() {
+    if (!state.look || state.busy || savingLook) return;
+    savingLook = true;
+    const targetLook = state.look;
+    const active = state.worn.filter((g) => g.visible !== false);
+    try {
+      const rec = state.sizeRec;
+      const pendingRec = !rec && active.length ? sizePromise || fetchLiveSizeRec(active) : null;
+      const lookEntry = {
+        at: Date.now(),
+        photo: targetLook.photo,
+        cutout: targetLook.cutout,
+        box: targetLook.box,
+        room: roomImage,
+        items: active.map(({ name, brand, category, price, retailer, page }) => ({
+          name,
+          brand: brand || "",
+          category,
+          price: price || "",
+          retailer: retailer || "",
+          page: safeHttpUrl(page),
+        })),
+        sizeRec: rec || null,
+        profileSnapshot: { ...state.profile },
+      };
+      state.looks = [lookEntry, ...state.looks].slice(0, 24);
+      store("looks", state.looks);
+      renderLooks();
+      syncLiveContext();
+      toast("내 룩에 저장했습니다.");
+      if (pendingRec) {
+        // Saving never waits for the size; it is filled in as soon as it is known.
+        pendingRec.then((late) => {
+          if (!late || !state.looks.includes(lookEntry)) return;
+          lookEntry.sizeRec = late;
+          store("looks", state.looks);
+          renderLooks();
+        });
+      }
+    } finally {
+      savingLook = false;
+    }
+  }
+
+  async function shareLook(look) {
+    const blob = dataUrlToBlob(look.photo);
+    const file = new File([blob], "atelier-look.jpg", { type: blob.type || "image/jpeg" });
+    if (matchMedia("(pointer: coarse)").matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file] }).catch(quiet);
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    el("a", { href: url, download: file.name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  function renderLooks() {
+    $("looks-count").hidden = !state.looks.length;
+    $("looks-count").textContent = state.looks.length;
+    if (!state.looks.length) {
+      $("looks-body").replaceChildren(el("p", { class: "empty" }, "저장한 룩이 여기에 모입니다."));
+      return;
+    }
+    $("looks-body").replaceChildren(
+      el("div", { class: "looks" }, ...state.looks.map((look) => {
+        const rec = look.sizeRec;
+        const norm = (v) => String(v || "").trim().toLowerCase().replace(/\s+/g, " ");
+        const sizes = new Map((rec && Array.isArray(rec.per_item) ? rec.per_item : []).map((r) => [norm(r.name), r.recommended_size]));
+        return el("article", { class: "look" },
+          el("img", { src: look.photo, alt: "저장한 룩" }),
+          el("ul", { class: "look-items" },
+            ...look.items.map((i) => {
+              const url = safeHttpUrl(i.page);
+              const size = sizes.get(norm(i.name));
+              return el("li", {},
+                url
+                  ? el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, i.name)
+                  : el("strong", {}, i.name),
+                el("span", {}, [i.price, size].filter(Boolean).join(" · "))
+              );
+            })
+          ),
+          el("div", { class: "look-btns" },
+            el("button", { type: "button", on: { click: () => window.AtelierShare.open(look) } }, "공유"),
+            el("button", { type: "button", on: { click: () => shareLook(look) } }, "사진 받기"),
+            el("button", { type: "button", on: { click: () => { state.looks = state.looks.filter((l) => l !== look); store("looks", state.looks); renderLooks(); syncLiveContext(); } } }, "삭제"))
+        );
+      }))
+    );
+  }
+
+  /* ---------- Trend-to-Closet Explorer (Real Brands, Prices, Retailers & Auto-Add to Wardrobe!) ---------- */
+
+  let trendRun = 0;
+
+  function openTrends() {
+    if (!$("trend-sheet").open) $("trend-sheet").showModal();
+    if (!matchMedia("(pointer: coarse)").matches) $("trend-input").focus();
+  }
+
+  function addTrendItemsToCloset(trendRows) {
+    const itemsByIdx = new Array(trendRows.length).fill(null);
+    let addedCount = 0;
+    let changed = false;
+
+    for (let idx = 0; idx < trendRows.length; idx++) {
+      const row = trendRows[idx];
+      if (!row || !row.image || !row.cutout) continue;
+      if (isBannedLegwear({ category: row.category, name: row.item_name || row.title })) continue;
+      const norm = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+      const tKey = `${norm(row.brand)}|${norm(row.item_name || row.title)}|${norm(row.category)}`;
+      const isGenerated = Boolean(row.generated) && typeof row.image === "string" && row.image.startsWith("data:image/");
+      const existing = state.mine.find((g) => g.trendKey === tKey);
+      if (existing) {
+        existing.mine = true;
+        if (isGenerated && !(typeof existing.image === "string" && existing.image.startsWith("data:image/"))) {
+          existing.image = row.image;
+          existing.cutout = row.cutout;
+          delete existing.sourceId;
+          changed = true;
+        }
+        itemsByIdx[idx] = existing;
+        continue;
+      }
+      const g = {
+        id: `trend-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        trendKey: tKey,
+        mine: true,
+        sourceId: isGenerated ? "" : row.garment_id || "",
+        name: row.item_name || row.title,
+        brand: row.brand || "",
+        category: row.category || "outer",
+        slot: row.slot || garmentSlot({ category: row.category || "outer", name: row.item_name || row.title }),
+        acc_slot: row.acc_slot || inferAccSlot({ category: row.category || "outer", name: row.item_name || row.title }),
+        color: row.color || "",
+        price: onePrice(row.price),
+        retailer: row.retailer || "",
+        page: safeHttpUrl(row.buy_url),
+        image: row.image,
+        cutout: row.cutout,
+      };
+      state.mine = [g, ...state.mine].slice(0, 36);
+      itemsByIdx[idx] = g;
+      addedCount++;
+      changed = true;
+    }
+    if (changed) {
+      store("mine", state.mine);
+      state.cat = "all";
+      state.focus = 0;
+      renderCats();
+      renderWardrobe();
+      syncLiveContext();
+    }
+    return { itemsByIdx, addedCount };
+  }
+
+  async function searchTrends(query) {
+    const q = (query || "").trim();
+    if (!q) return;
+    $("trend-input").value = q;
+    const run = ++trendRun;
+    $("trend-body").replaceChildren(
+      el("div", { class: "busy" }, el("i"), el("p", {}, `'${q}' 최신 트렌드와 추천 브랜드 의상을 검색·생성해 옷장에 담고 있습니다`))
+    );
+    try {
+      const t = await postJson("/api/trends/ask", {
+        query: q,
+        appearance: effectiveAppearance(),
+        favorites: [...(state.profile.brands || []), ...(state.profile.colors || [])],
+      });
+      if (run !== trendRun) return;
+      const rows = t.trends || [];
+      const { itemsByIdx, addedCount } = addTrendItemsToCloset(rows);
+      const bannerText = addedCount > 0
+        ? `옷장에 ${addedCount}벌을 넣었습니다.`
+        : rows.length
+          ? "이 트렌드의 추천 의상은 이미 옷장에 담겨 있습니다. 아래에서 바로 입어보실 수 있습니다."
+          : "";
+      $("trend-body").replaceChildren(
+        bannerText ? el("div", { class: "trend-banner" }, bannerText) : null,
+        el("p", { class: "trend-lead" }, t.headline),
+        el("p", { class: "trend-sum" }, t.summary),
+        ...rows.map((row, idx) => {
+          const closetItem = itemsByIdx[idx] || state.samples.find((s) => s.id === row.garment_id);
+          const safeBuy = safeHttpUrl(row.buy_url);
+          const metaLine = [onePrice(row.price), sellerLine({ retailer: row.retailer, price: row.price })].filter(Boolean).join(" · ");
+          return el("div", { class: "trend" },
+            el("img", { src: row.cutout || (closetItem && closetItem.cutout) || "", alt: "" }),
+            el("div", {},
+              row.brand ? el("span", { class: "trend-brand" }, row.brand) : null,
+              el("strong", {}, row.item_name || row.title),
+              metaLine ? el("div", { class: "trend-meta" }, metaLine) : null,
+              el("p", {}, row.detail),
+              el("div", { class: "trend-actions" },
+                closetItem ? el("button", { type: "button", class: "btn sm solid", on: { click: () => { $("trend-sheet").close(); wear(closetItem); } } }, "바로 입어보기") : null,
+                safeBuy ? el("a", { class: "btn sm", href: safeBuy, target: "_blank", rel: "noopener noreferrer" }, "구매처 보기") : null
+              )
+            )
+          );
+        }),
+        (t.sources || []).length
+          ? el(
+              "p",
+              { class: "sources" },
+              "출처 ",
+              ...t.sources
+                .map((s) => ({ title: s.title, url: safeHttpUrl(s.url) }))
+                .filter((s) => Boolean(s.url))
+                .map((s) => el("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" }, s.title))
+            )
+          : null
+      );
+    } catch (err) {
+      if (run === trendRun) $("trend-body").replaceChildren(el("p", { class: "err" }, err.message));
+    }
+  }
+
+  /* ---------- live voice & camera stylist (FULL MEMORY + WEATHER + PRODUCT CARDS + RESILIENT MIC) ---------- */
+
+  let stylist = null;
+  const ASKS = [
+    "오늘 날씨에 맞는 코트 찾아 입혀줘",
+    "지금 착장 가격과 사이즈 알려줘",
+  ];
+
+  function buildLiveMemoryPayload() {
+    return {
+      closet: wardrobe().filter(suits).map(({ id, name, brand, category, price, price_checked, retailer }) => ({
+        price_checked: price_checked === true,
+        id,
+        name,
+        brand: brand || "",
+        category,
+        price: price || "",
+        retailer: retailer || "",
+      })),
+      profile: state.profile,
+      portrait: innerHeight > innerWidth,
+      appearance: effectiveAppearance(),
+      weather: state.weather || {},
+      worn: state.worn
+        .filter((g) => g.visible !== false)
+        .map((g) => ({
+          id: g.id,
+          slot: garmentSlot(g),
+          name: g.name,
+          brand: g.brand || "",
+          category: g.category,
+          price: g.price || "",
+          price_checked: g.price_checked === true,
+          retailer: g.retailer || "",
+        })),
+      size_rec: state.sizeRec || {},
+      has_look: Boolean(state.look && !state.busy),
+      saved_looks: state.looks.slice(0, 5).map(({ items, sizeRec }) => ({ items, sizeRec })),
+    };
+  }
+
+  let progressNode = null;
+  let paintNote = null;
+  let liveSearching = false;
+  function showChatProgress(text) {
+    if (!progressNode) {
+      progressNode = el("div", { class: "chat-progress", role: "status" }, el("i"), el("span", {}, text));
+      $("lines").append(progressNode);
+    } else {
+      const sp = progressNode.querySelector("span");
+      if (sp) sp.textContent = text;
+      $("lines").append(progressNode);
+    }
+    $("lines").scrollTop = $("lines").scrollHeight;
+  }
+
+  function clearChatProgress() {
+    liveSearching = false;
+    if (progressNode) {
+      progressNode.remove();
+      progressNode = null;
+    }
+    if (stylist && stylist.isReady) {
+      $("voice-state").textContent = stylist.micState === "on" ? listeningText() : "글로 대화할 수 있어요";
+    }
+  }
+
+  /* Asked for details, sizes, prices or links: the same product rows as the detail sheet, inside the chat. */
+  let chatDetail = null;
+  function fillChatDetail() {
+    if (!chatDetail || !chatDetail.node.isConnected) return;
+    const all = [...state.worn, ...wardrobe()];
+    const items = chatDetail.ids.map((id) => all.find((g) => g.id === id)).filter(Boolean);
+    const [sizeBox, list] = detailNodes(items);
+    const wearing = items.some((g) => isWorn(g));
+    chatDetail.node.replaceChildren(...(wearing && items.length > 1 ? [sizeBox, list] : [list]));
+  }
+  function appendChatDetail(ids, replace) {
+    if (replace && chatDetail && chatDetail.node.isConnected) {
+      chatDetail.ids = ids;
+      fillChatDetail();
+      keepInView();
+      return;
+    }
+    lastLine = null;
+    chatDetail = { ids, node: el("div", { class: "chat-detail" }) };
+    $("lines").append(chatDetail.node);
+    fillChatDetail();
+    pinned = chatDetail.node;
+    keepInView();
+  }
+
+  // A tall card stays readable from its top while the stylist keeps talking below it.
+  let pinned = null;
+  function keepInView() {
+    const box = $("lines");
+    if (pinned && pinned.isConnected) box.scrollTop = Math.min(pinned.offsetTop - box.offsetTop - 4, box.scrollHeight);
+    else box.scrollTop = box.scrollHeight;
+  }
+
+  const listeningText = () => "듣고 있어요";
+
+  function appendChatProductCard(g) {
+    // Never split a sentence that is still being spoken: only start a new bubble after closing punctuation.
+    if (lastLine && /[.!?요다]\s*$/.test(lastLine.textContent)) lastLine = null;
+    pinned = null;
+    const card = el(
+      "div",
+      { class: "chat-product" },
+      el("img", { src: g.cutout || g.image || "", alt: "" }),
+      el(
+        "div",
+        {},
+        g.brand ? el("div", { class: "chat-product-brand" }, g.brand) : null,
+        el("strong", {}, g.name),
+        g.price ? el("div", { class: "chat-product-price" }, g.price) : null,
+        sellerLine(g) ? el("div", { class: "chat-product-retailer" }, sellerLine(g)) : null,
+        g.redrawn ? el("div", { class: "chat-product-note" }, "AI로 재현한 상품 이미지") : null,
+        el(
+          "div",
+          { class: "chat-product-actions" },
+          el("button", { type: "button", class: "btn sm solid", on: { click: () => wear(g) } }, "다시 입기"),
+          buyButton(g)
+        )
+      )
+    );
+    $("lines").append(card);
+    if (progressNode) $("lines").append(progressNode);
+    $("lines").scrollTop = $("lines").scrollHeight;
+  }
+
+  function updateMicUI(micState) {
+    const on = micState === "on";
+    const blocked = micState === "blocked";
+    const ready = Boolean(stylist && stylist.isReady);
+    const btn = $("live-mic-btn");
+    btn.setAttribute("aria-pressed", String(on));
+    const use = $("live-mic-icon").querySelector("use");
+    if (use) use.setAttribute("href", on ? "#i-mic" : "#i-mic-off");
+    $("live-mic-label").textContent = on ? "마이크 켜짐" : "마이크 꺼짐";
+    $("mic-banner").hidden = !ready || on;
+    $("mic-banner-text").textContent = blocked
+      ? (state.inExtension
+          ? "사이드 패널에서 마이크 권한이 차단되었습니다. 먼저 권한을 허용하거나 글로 바로 질문하세요."
+          : "마이크 권한이 꺼져 있어요. 글로도 대화할 수 있어요.")
+      : "마이크가 꺼져 있어요.";
+    $("mic-grant-tab").hidden = !(ready && blocked && state.inExtension);
+    if (ready) {
+      $("voice-state").textContent = on ? listeningText() : "글로 대화할 수 있어요";
+    }
+  }
+
+  function syncLiveContext() {
+    if (stylist) stylist.syncContext(buildLiveMemoryPayload());
+  }
+
+  /* The stylist sees the finished look, comments on it and asks what is next. */
+  async function tellFitted(ok) {
+    if (!stylist) return;
+    if (!stylist.camStream) await sendLook();
+    if (stylist) stylist.send({ type: "fitted", ok });
+  }
+
+  async function sendLook() {
+    const view = frontView();
+    if (!stylist || !view) return;
+    try {
+      const img = new Image();
+      img.src = view.photo;
+      await img.decode();
+      const scale = Math.min(1, 768 / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = el("canvas", { width: Math.round(img.naturalWidth * scale), height: Math.round(img.naturalHeight * scale) });
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      if (stylist) stylist.send({ type: "video", data: canvas.toDataURL("image/jpeg", 0.85).split(",")[1] });
+    } catch {
+      // Non-fatal: never block user ask() if preview frame fails to decode
+    }
+  }
+
+  // Items from one request are worn together, in a single render.
+  let pendingWear = [];
+  function flushPendingWear() {
+    const items = pendingWear;
+    pendingWear = [];
+    if (!items.length) return;
+    const names = items.map((g) => g.name).join(", ");
+    if (items.some(canWear)) showChatProgress(`${names} 입혀보는 중`);
+    else tellFitted(true);
+    wearMany(items);
+  }
+
+  let lastLine = null;
+  function line(role, text) {
+    if (!lastLine || lastLine.className !== role) {
+      lastLine = el("p", { class: role });
+      lastLine.raw = "";
+      if (role === "user") pinned = null;
+      $("lines").append(lastLine);
+    }
+    lastLine.raw += text;
+    lastLine.textContent = inDigits(lastLine.raw);
+    if (progressNode) $("lines").append(progressNode);
+    keepInView();
+  }
+
+  async function ask(text) {
+    if (!stylist) {
+      await openVoice();
+      if (!stylist) return;
+    }
+    stylist.resumePlayback();
+    lastLine = null;
+    line("user", text);
+    if (!stylist.camStream) await sendLook();
+    if (stylist) stylist.send({ type: "text", text });
+  }
+
+  async function toggleLiveCamera() {
+    if (!stylist) return;
+    const btn = $("live-cam-btn");
+    const wrap = $("live-cam-wrap");
+    const video = $("live-cam-video");
+    if (stylist.camStream) {
+      stylist.stopCamera(video);
+      wrap.hidden = true;
+      btn.setAttribute("aria-pressed", "false");
+      sendLook();
+      return;
+    }
+    try {
+      await stylist.startCamera(video);
+      wrap.hidden = false;
+      btn.setAttribute("aria-pressed", "true");
+    } catch {
+      toast("카메라 권한을 허용해 주세요.");
+    }
+  }
+
+  function handleVoiceRotate(angle) {
+    state.userDragged = true;
+    const deg = angle === "spin" ? 180 : Number(angle) || 0;
+    state.yaw = deg;
+    paintSeamlessFrame();
+    ensureHologramFrames(String(deg), Boolean(state.look));
+  }
+
+  /* On phones the closet is a bottom sheet, so the avatar stays in view while choosing. */
+  function toggleCloset(open) {
+    document.body.classList.toggle("closet-open", open);
+    $("open-closet").classList.toggle("on", open);
+    if (open) closeVoice();
+  }
+
+  function wireMobile() {
+    const phone = matchMedia("(max-width: 820px)");
+    const place = () => {
+      if (phone.matches) $("closet-head").after($("cats"));
+      else {
+        document.querySelector("nav.rail").before($("cats"));
+        toggleClosetOff();
+      }
+    };
+    const toggleClosetOff = () => {
+      document.body.classList.remove("closet-open");
+      $("open-closet").classList.remove("on");
+    };
+    phone.addEventListener("change", place);
+    place();
+    $("open-closet").addEventListener("click", () => toggleCloset(!document.body.classList.contains("closet-open")));
+    $("closet-close").addEventListener("click", () => toggleCloset(false));
+    $("card-title").addEventListener("click", () => {
+      if (state.worn.length && !state.busy) openDetailSheet();
+    });
+    const root = document.documentElement;
+    new ResizeObserver(() => root.style.setProperty("--dock", `${$("card").offsetHeight}px`)).observe($("card"));
+    if (window.visualViewport) {
+      const lift = () => {
+        const kb = Math.max(0, innerHeight - visualViewport.height - visualViewport.offsetTop);
+        root.style.setProperty("--kb", `${kb > 80 ? kb : 0}px`);
+      };
+      visualViewport.addEventListener("resize", lift);
+      visualViewport.addEventListener("scroll", lift);
+    }
+  }
+
+  async function openVoice() {
+    if (stylist) return;
+    if (document.body.classList.contains("closet-open")) toggleCloset(false);
+    pendingWear = [];
+    $("lines").replaceChildren();
+    lastLine = null;
+    $("live-cam-wrap").hidden = true;
+    $("live-cam-btn").setAttribute("aria-pressed", "false");
+    $("voice").hidden = false;
+    $("open-voice").classList.add("on");
+    document.body.classList.add("talking");
+    requestAnimationFrame(() => { layoutPerson(); placeItems(); });
+    $("voice-state").textContent = "연결하는 중";
+    $("asks").hidden = true;
+    $("mic-banner").hidden = true;
+    updateMicUI("off");
+    let failed = "";
+    const session = new window.LiveStylist({
+      getHello: () => buildLiveMemoryPayload(),
+      reconnecting: (attempt) => {
+        // Brief drops heal silently; only mention it once the customer would actually notice.
+        if (attempt > 3) $("voice-state").textContent = "잠시만 기다려 주세요";
+      },
+      ready: (isReconnect) => {
+        failed = "";
+        if (!isReconnect) clearChatProgress();
+        $("asks").hidden = false;
+        updateMicUI(session.micState);
+        syncLiveContext();
+        sendLook();
+      },
+      micState: (st) => updateMicUI(st),
+      level: (v, source) => {
+        const orb = $("orb");
+        orb.style.setProperty("--level", v.toFixed(3));
+        orb.classList.toggle("pulse-user", source === "user");
+        orb.classList.toggle("pulse-ai", source === "ai");
+      },
+      message: (m) => {
+        if (m.type === "transcript") line(m.role, m.text);
+        else if (m.type === "interrupted") {
+          lastLine = null;
+          if (!state.busy) clearChatProgress();
+        } else if (m.type === "turn_complete") {
+          lastLine = null;
+          if (!liveSearching && !state.busy) clearChatProgress();
+        } else if (m.type === "try_on") {
+          const g = wardrobe().find((x) => x.id === m.garment_id);
+          if (g) {
+            appendChatProductCard(g);
+            if (!isWorn(g) && canWear(g)) showChatProgress(`${g.name} 입혀보는 중`);
+            else tellFitted(true);
+            wear(g);
+          }
+        } else if (m.type === "item_info") {
+          if (Array.isArray(m.garment_ids)) appendChatDetail(m.garment_ids.map(String), m.replace === true);
+        } else if (m.type === "backdrop") {
+          if (paintNote) paintNote.remove();
+          changeBackdrop(m.scene, m.image);
+        } else if (m.type === "backdrop_status") {
+          if (paintNote) paintNote.remove();
+          if (m.text) {
+            paintNote = el("div", { class: "chat-progress", role: "status" }, el("i"), el("span", {}, String(m.text).slice(0, 100)));
+            $("lines").append(paintNote);
+            keepInView();
+          }
+        } else if (m.type === "take_off") {
+          const ids = new Set(Array.isArray(m.garment_ids) ? m.garment_ids : []);
+          const off = state.worn.filter((w) => ids.has(w.id));
+          if (off.length) {
+            const rest = state.worn.filter((w) => !ids.has(w.id));
+            if (rest.some((w) => w.visible !== false)) showChatProgress(`${off.map((w) => w.name).join(", ")} 벗기는 중`);
+            dress(rest, null);
+          }
+        } else if (m.type === "search_done") {
+          liveSearching = false;
+          if (pendingWear.length) flushPendingWear();
+          else if (!state.busy) {
+            clearChatProgress();
+            if (!m.found) ensureHologramFrames("", true);
+          }
+          if (Array.isArray(m.missed) && m.missed.length) toast(`찾지 못한 상품: ${m.missed.join(", ").slice(0, 80)}`);
+        } else if (m.type === "notice") {
+          toast(String(m.text || "").slice(0, 80));
+        } else if (
+          m.type === "import_and_wear" &&
+          m.garment &&
+          isSafeRasterDataUrl(m.garment.image) &&
+          isSafeRasterDataUrl(m.garment.cutout)
+        ) {
+          const g = {
+            id: String(m.garment.id || `live-${Date.now()}`).slice(0, 60),
+            mine: true,
+            name: String(m.garment.name || "추천 의상").slice(0, 40),
+            brand: String(m.garment.brand || "").slice(0, 32),
+            category: VALID_CATS.has(m.garment.category) ? m.garment.category : "outer",
+            slot: String(m.garment.slot || ""),
+            acc_slot: String(m.garment.acc_slot || ""),
+            color: String(m.garment.color || "").slice(0, 20),
+            price: onePrice(m.garment.price),
+            price_checked: m.garment.price_checked === true,
+            retailer: String(m.garment.retailer || "").slice(0, 40),
+            page: safeHttpUrl(m.garment.page),
+            redrawn: m.garment.photo_source === "studio_synthesis",
+            image: m.garment.image,
+            cutout: m.garment.cutout,
+          };
+          state.mine = [g, ...state.mine.filter((x) => x.id !== g.id)].slice(0, 36);
+          store("mine", state.mine);
+          state.cat = "all";
+          state.focus = 0;
+          renderCats();
+          renderWardrobe();
+          syncLiveContext();
+          appendChatProductCard(g);
+          pendingWear.push(g);
+          if (!(m.remaining > 0)) {
+            liveSearching = false;
+            flushPendingWear();
+          }
+        } else if (m.type === "status") {
+          if (m.text) {
+            if (!liveSearching) {
+              // Give the search every bit of model capacity; angles of the old outfit are about to be stale anyway.
+              abortStaleHologram();
+              if (speculativeAbort) speculativeAbort.abort();
+            }
+            liveSearching = true;
+            showChatProgress(m.text);
+          } else {
+            liveSearching = false;
+            if (!state.busy) clearChatProgress();
+          }
+        } else if (m.type === "rotate_avatar") {
+          handleVoiceRotate(m.angle);
+        } else if (m.type === "save_look") saveLook();
+        else if (m.type === "share_look") {
+          if (state.look && !state.busy) {
+            window.AtelierShare.open(
+              { ...state.look, room: roomImage, items: state.worn.filter((g) => g.visible !== false) },
+              { format: m.format, network: m.network, caption: m.caption }
+            );
+          } else if (state.looks.length) {
+            if (!$("looks-sheet").open) $("looks-sheet").showModal();
+            toast("저장한 룩에서 공유 버튼을 눌러 주세요.");
+          } else {
+            toast("먼저 옷을 입어본 뒤 공유할 수 있습니다.");
+          }
+        }
+        else if (m.type === "error") failed = m.message;
+      },
+      end: () => {
+        if (stylist !== session) return;
+        stylist = null;
+        flushPendingWear();
+        if (!state.busy) clearChatProgress();
+        $("live-cam-video").srcObject = null;
+        $("live-cam-wrap").hidden = true;
+        $("live-cam-btn").setAttribute("aria-pressed", "false");
+        $("mic-banner").hidden = true;
+        $("orb").style.setProperty("--level", "0");
+        $("orb").classList.remove("pulse-user", "pulse-ai");
+        $("voice-state").textContent = failed || "대화가 끝났습니다";
+        $("asks").hidden = true;
+      },
+    });
+    stylist = session;
+    try {
+      await session.start(buildLiveMemoryPayload());
+    } catch {
+      session.stop();
+      $("voice-state").textContent = "라이브 연결에 실패했습니다. 다시 열어 주세요.";
+    }
+  }
+
+  function closeVoice() {
+    const s = stylist;
+    stylist = null;
+    flushPendingWear();
+    clearChatProgress();
+    if (s) s.stop();
+    $("live-cam-video").srcObject = null;
+    $("live-cam-wrap").hidden = true;
+    $("live-cam-btn").setAttribute("aria-pressed", "false");
+    $("voice").hidden = true;
+    $("open-voice").classList.remove("on");
+    document.body.classList.remove("talking");
+    requestAnimationFrame(() => { layoutPerson(); placeItems(); });
+  }
+
+  /* ---------- how it is built ---------- */
+
+  const ICON = (n) => `/assets/gcp/${n}.svg`;
+  const TECH = {
+    entry: [["web", "고객 화면", "웹, 휴대폰, 크롬 확장"]],
+    core: [["run", "Cloud Run", "앱 서버. 대화 연결을 지키고 모든 AI 호출을 안전하게 대신합니다"]],
+    ai: [
+      ["agents", "Gemini Live 1", "듣고 보고 말하는 스타일리스트. 말하는 도중에도 옷을 찾고 입힙니다"],
+      ["vertex", "Nano Banana 3", "내 사진에 옷을 2K로 입히고 배경을 그립니다"],
+      ["vertex", "Gemini 4 Hydrogen · Helium", "상품과 트렌드를 찾고, 입힌 결과에 빠진 것이 없는지 검사합니다"],
+      ["ai", "Gemini Embedding 2", "패션 전문 자료실에서 질문과 뜻이 가까운 지식을 찾습니다"],
+      ["vertex", "Google 검색 근거", "실제 판매 상품과 이번 시즌 소식을 확인합니다"],
+    ],
+    ops: [
+      ["security", "Secret Manager", "키는 화면에 내려가지 않습니다"],
+      ["devops", "Cloud Build · Artifact Registry", "빌드하고 새 버전을 배포합니다"],
+      ["observability", "Cloud Logging", "오류와 응답 상태를 기록합니다"],
+    ],
+    steps: ["\"가을 코트 찾아줘\"라고 말하면 Gemini Live가 바로 알아듣습니다", "Google 검색으로 실제 상품과 사진, 가격, 판매처를 찾습니다", "Nano Banana 3가 그 옷을 내 모습에 입힙니다", "Helium이 빠지거나 잘못된 것이 없는지 확인한 뒤에만 보여 줍니다", "전문 자료실을 근거로 왜 어울리는지 설명합니다"],
+  };
+  function renderTech() {
+    const node = ([icon, name, text]) => el("div", { class: "node" }, el("img", { src: ICON(icon), alt: "", width: "34", height: "34" }), el("div", {}, el("strong", {}, name), el("p", {}, text)));
+    const arrow = () => el("div", { class: "flow", "aria-hidden": "true" });
+    $("tech-body").replaceChildren(
+      el("div", { class: "arch" }, el("div", { class: "tier" }, ...TECH.entry.map(node)), arrow(), el("div", { class: "tier" }, ...TECH.core.map(node)), arrow(), el("div", { class: "tier ai" }, el("h3", {}, "Google의 최신 AI"), ...TECH.ai.map(node))),
+      el("div", { class: "ops" }, el("h3", {}, "안전하고 끊김 없이"), ...TECH.ops.map(node)),
+      el("h3", { class: "how" }, "말 한마디가 옷이 되기까지"),
+      el("ol", { class: "steps" }, ...TECH.steps.map((s) => el("li", {}, s)))
+    );
+  }
+
+  /* ---------- opening: he walks in and introduces the atelier ---------- */
+
+  function wireIntro() {
+    const box = $("intro");
+    const video = $("intro-video");
+    const skip = new URLSearchParams(location.search).get("intro") === "0" || state.inExtension || navigator.webdriver;
+    let closing = false;
+    const close = () => {
+      if (closing) return;
+      closing = true;
+      video.pause();
+      box.classList.add("done");
+      setTimeout(() => { box.hidden = true; video.removeAttribute("src"); video.load(); }, 700);
+    };
+    const open = () => {
+      closing = false;
+      const name = innerHeight > innerWidth ? "tall" : "wide";
+      video.poster = `/assets/intro_${name}.jpg`;
+      video.src = `/assets/intro_${name}.mp4`;
+      box.classList.remove("done", "playing");
+      box.hidden = false;
+    };
+    $("intro-start").addEventListener("click", () => {
+      box.classList.add("playing");
+      changeBackdrop("terrace"); // the film ends where the app begins
+      video.play().catch(close);
+    });
+    $("intro-skip").addEventListener("click", close);
+    video.addEventListener("ended", close);
+    video.addEventListener("error", () => { if (!box.hidden) close(); });
+    $("replay-intro").addEventListener("click", () => { $("tech-sheet").close(); open(); });
+    if (!skip) open();
+  }
+
+  /* ---------- start ---------- */
+
+  function wire() {
+    document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
+    document.querySelectorAll("dialog").forEach((d) =>
+      d.addEventListener("click", (e) => {
+        const r = d.getBoundingClientRect();
+        if (e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) d.close();
+      })
+    );
+    $("import-sheet").addEventListener("close", () => importRun++);
+    $("photo-sheet").addEventListener("close", () => {
+      stopWizardCamera();
+      saveProfileFromInputs();
+    });
+
+    $("prev").addEventListener("click", () => spin(-1));
+    $("next").addEventListener("click", () => spin(1));
+    addEventListener("keydown", (e) => {
+      if (document.querySelector("dialog[open]") || e.target instanceof HTMLInputElement) return;
+      if (e.key === "ArrowLeft") spin(-1);
+      if (e.key === "ArrowRight") spin(1);
+    });
+    let from = null;
+    $("stage").addEventListener("pointerdown", (e) => {
+      if (e.target.closest("#person")) return;
+      from = e.clientX;
+    });
+    addEventListener("pointerup", (e) => {
+      if (from !== null && Math.abs(e.clientX - from) > 60) spin(e.clientX < from ? 1 : -1);
+      from = null;
+    });
+
+    $("compare").addEventListener("click", () => {
+      state.comparing = !state.comparing;
+      refresh();
+      renderPerson(true);
+    });
+    $("open-detail").addEventListener("click", openDetailSheet);
+    $("save").addEventListener("click", () => saveLook());
+    $("share").addEventListener("click", () => {
+      if (!state.look || state.busy) return;
+      window.AtelierShare.open({ ...state.look, room: roomImage, items: state.worn.filter((g) => g.visible !== false) });
+    });
+
+    for (const id of ["open-tech", "open-tech-icon"]) $(id).addEventListener("click", () => { renderTech(); $("tech-sheet").showModal(); });
+    const pop = $("weather-pop");
+    const showWeather = (on) => {
+      pop.hidden = !on;
+      $("weather-pill").setAttribute("aria-expanded", String(on));
+    };
+    $("weather-pill").addEventListener("click", (e) => { e.stopPropagation(); showWeather(pop.hidden); });
+    document.addEventListener("click", (e) => { if (!pop.hidden && !pop.contains(e.target)) showWeather(false); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") showWeather(false); });
+
+    $("open-photo").addEventListener("click", () => {
+      $("photo-error").hidden = true;
+      renderProfileInputs();
+      renderAppearanceCard();
+      if (!$("photo-sheet").open) $("photo-sheet").showModal();
+    });
+    $("prof-name").addEventListener("change", saveProfileFromInputs);
+    $("prof-height").addEventListener("change", saveProfileFromInputs);
+    $("prof-weight").addEventListener("change", saveProfileFromInputs);
+    $("prof-gender").querySelectorAll("button").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const nextGender = btn.dataset.gender || "";
+        if ((state.profile.gender || "") === nextGender) return;
+        state.profile.gender = nextGender;
+        renderProfileInputs();
+        renderAppearanceCard();
+        renderWardrobe();
+        store("profile", state.profile);
+        const active = state.worn.filter((g) => g.visible !== false);
+        if (active.length) fetchLiveSizeRec(active);
+        syncLiveContext();
+      })
+    );
+    $("fit-pref").querySelectorAll("button").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (state.profile.fit_pref === btn.dataset.fit) return;
+        state.profile.fit_pref = btn.dataset.fit;
+        renderProfileInputs();
+        store("profile", state.profile);
+        const active = state.worn.filter((g) => g.visible !== false);
+        if (active.length) fetchLiveSizeRec(active);
+        syncLiveContext();
+      })
+    );
+    $("avatar-mode").querySelectorAll("button").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (state.avatarMode === btn.dataset.mode) return;
+        state.avatarMode = btn.dataset.mode;
+        syncAvatarModeUI();
+        if (!$("wizard-box").hidden) {
+          clearWizardCountdown();
+          resetWizardBlobs();
+          wizStep = 0;
+          renderWizardStep();
+        }
+      })
+    );
+    $("start-wizard").addEventListener("click", startWizard);
+    $("photo-file-input").addEventListener("change", (e) => {
+      const files = e.target.files;
+      if (files && files.length) buildFromFileList(files);
+      e.target.value = "";
+    });
+    $("cam-stop").addEventListener("click", stopWizardCamera);
+    $("wiz-finish-now").addEventListener("click", () => {
+      if (wizBlobs.front && !avatarBuilding) {
+        clearWizardCountdown();
+        buildMannequinFromBlobs(wizBlobs.front, wizBlobs.left, wizBlobs.right, state.avatarMode);
+      }
+    });
+    $("cam-flip").addEventListener("click", () => {
+      clearWizardCountdown();
+      camFacing = camFacing === "user" ? "environment" : "user";
+      openWizardCameraStream(true);
+    });
+    $("cam-snap").addEventListener("click", async () => {
+      try {
+        await snapWizardStep();
+      } catch (err) {
+        $("photo-error").textContent = err.message;
+        $("photo-error").hidden = false;
+      }
+    });
+    $("cam-timer").addEventListener("click", () => {
+      if (camCountdown) return;
+      let left = 3;
+      $("cam-count").textContent = String(left);
+      $("cam-count").hidden = false;
+      camCountdown = setInterval(async () => {
+        left--;
+        if (left > 0) {
+          $("cam-count").textContent = String(left);
+          return;
+        }
+        clearInterval(camCountdown);
+        camCountdown = null;
+        $("cam-count").hidden = true;
+        try {
+          await snapWizardStep();
+        } catch (err) {
+          $("photo-error").textContent = err.message;
+          $("photo-error").hidden = false;
+        }
+      }, 1000);
+    });
+
+    $("forget").addEventListener("click", () => {
+      abortStaleHologram();
+      store("person", { id: state.models[0].id });
+      rendered.clear();
+      holoCache.clear();
+      holoPending.clear();
+      holoFailed.clear();
+      holoQueues.clear();
+      holoRunning.clear();
+      state.holoJob++;
+      setPerson(state.models[0]);
+      $("photo-sheet").close();
+    });
+    $("restore-closet").addEventListener("click", restoreHiddenDefaults);
+
+    $("open-trends").addEventListener("click", openTrends);
+    $("trend-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      searchTrends($("trend-input").value);
+    });
+    $("trend-chips").replaceChildren(
+      ...TREND_PRESETS.map((q) => el("button", { type: "button", on: { click: () => searchTrends(q) } }, q))
+    );
+
+    $("open-looks").addEventListener("click", () => { if (!$("looks-sheet").open) $("looks-sheet").showModal(); });
+    const qrCard = $("qr-card");
+    const qrImg = $("mobile-qr-img");
+    const qrPrompt = $("mobile-qr-prompt");
+    const hideQr = () => {
+      hasMobileQr = false;
+      if (qrCard) qrCard.hidden = true;
+      if (qrPrompt) qrPrompt.textContent = "아래 주소를 복사해 휴대폰 브라우저에서 열면 모바일 전용 풀스크린 아틀리에가 바로 열립니다.";
+    };
+    if (qrImg) qrImg.addEventListener("error", hideQr);
+    $("open-mobile").addEventListener("click", () => {
+      $("mobile-url-text").textContent = publicAppUrl || `${location.origin}/`;
+      if (hasMobileQr && qrCard && qrImg) {
+        if (!qrImg.getAttribute("src")) qrImg.src = "/assets/mobile_qr.png";
+        qrCard.hidden = false;
+        if (qrPrompt) qrPrompt.textContent = "휴대폰 기본 카메라로 아래 QR 코드를 스캔하면 모바일 전용 풀스크린 아틀리에가 바로 열립니다.";
+      } else {
+        hideQr();
+      }
+      $("copy-mobile-url").textContent = "주소 복사";
+      if (!$("mobile-sheet").open) $("mobile-sheet").showModal();
+    });
+    let copyResetTimer = null;
+    $("copy-mobile-url").addEventListener("click", async () => {
+      const url = $("mobile-url-text").textContent.trim();
+      const btn = $("copy-mobile-url");
+      try {
+        await navigator.clipboard.writeText(url);
+        btn.textContent = "복사됨";
+        clearTimeout(copyResetTimer);
+        copyResetTimer = setTimeout(() => { btn.textContent = "주소 복사"; }, 2000);
+        toast("모바일 접속 주소를 복사했습니다.");
+      } catch {
+        toast(url);
+      }
+    });
+    $("open-voice").addEventListener("click", () => ($("voice").hidden ? openVoice() : closeVoice()));
+    $("voice-close").addEventListener("click", closeVoice);
+    $("live-cam-btn").addEventListener("click", toggleLiveCamera);
+    $("live-mic-btn").addEventListener("click", async () => {
+      if (!stylist) return;
+      if (stylist.micState === "on") stylist.disableMic();
+      else {
+        const ok = await stylist.enableMic();
+        if (!ok) toast("브라우저 주소창에서 마이크 권한을 허용해 주세요.");
+      }
+    });
+    $("mic-enable-btn").addEventListener("click", async () => {
+      if (!stylist) return;
+      const ok = await stylist.enableMic();
+      if (!ok) toast("마이크 권한이 차단되어 있습니다. 권한 허용 후 다시 눌러 주세요.");
+    });
+    $("voice-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const text = $("voice-input").value.trim();
+      if (text) ask(text);
+      $("voice-input").value = "";
+    });
+    $("asks").replaceChildren(...ASKS.map((t) => el("button", { type: "button", on: { click: () => ask(t) } }, t)));
+
+    wireSeamless360Drag();
+    restartMotionLoop();
+    new ResizeObserver(() => { layoutPerson(); placeItems(); startLayersGlide(); }).observe($("stage"));
+  }
+
+  (async () => {
+    loadWeather();
+    if (new URLSearchParams(location.search).get("grant_mic") === "1" && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      navigator.mediaDevices
+        .getUserMedia({ audio: true })
+        .then((s) => {
+          s.getTracks().forEach((t) => t.stop());
+          toast("마이크 권한이 허용되었습니다. 이제 사이드 패널에서 '마이크 켜기'를 눌러 말씀해 주세요.");
+        })
+        .catch(() => toast("브라우저 주소창 왼쪽 아이콘에서 마이크를 '허용'으로 바꿔 주세요."));
+    }
+    const data = await api("/api/catalog");
+    extensionOrigin = data.extension_origin || "";
+    publicAppUrl = typeof data.public_app_url === "string" ? data.public_app_url : "";
+    hasMobileQr = data.has_mobile_qr === true;
+    state.models = data.models;
+    state.samples = data.garments.map(withOnePrice);
+    sceneNow = (await load("scene")) || "";
+    changeBackdrop("random");
+    const rawMine = (await load("mine")) || [];
+    const sampleIds = new Set(state.samples.map((s) => s.id));
+    state.mine = rawMine.filter(
+      (g) =>
+        g &&
+        typeof g === "object" &&
+        !isBannedLegwear(g) &&
+        (isSafeRasterDataUrl(g.image) || sampleIds.has(g.sourceId || g.id))
+    );
+    const repriced = state.mine.some((g) => (g.price || "") !== onePrice(g.price));
+    state.mine = state.mine.map(withOnePrice);
+    if (repriced || state.mine.length !== rawMine.length) store("mine", state.mine);
+    const rawHidden = (await load("hidden_ids")) || [];
+    const cleanedHidden = Array.isArray(rawHidden) ? rawHidden.filter((x) => typeof x === "string" && sampleIds.has(x)) : [];
+    state.hiddenIds = new Set(cleanedHidden);
+    if (Array.isArray(rawHidden) && cleanedHidden.length !== rawHidden.length) store("hidden_ids", cleanedHidden);
+    updateRestoreClosetBtn();
+    state.looks = ((await load("looks")) || []).map((lk) => ({
+      ...lk,
+      items: Array.isArray(lk.items) ? lk.items.map(withOnePrice) : [],
+    }));
+    const savedProfile = await load("profile");
+    if (savedProfile && typeof savedProfile === "object") state.profile = { ...state.profile, ...savedProfile };
+    for (const key of ["brands", "colors"]) if (!Array.isArray(state.profile[key])) state.profile[key] = [];
+    renderProfileInputs();
+    syncAvatarModeUI();
+    let saved = await load("person");
+    if (!(await load("host_default"))) {
+      // New default character: start everyone with him once. An earlier own mannequin stays available.
+      if (saved && saved.photo) store("person_prev", saved);
+      saved = null;
+      store("person", { id: state.models[0].id });
+      store("host_default", 1);
+    }
+    state.prevPerson = await load("person_prev");
+    wire();
+    wireMobile();
+    wireIntro();
+    renderCats();
+    renderWardrobe();
+    setPerson((saved && (saved.photo ? saved : state.models.find((m) => m.id === saved.id))) || state.models[0]);
+    renderLooks();
+    wireImport();
+  })().catch((err) => toast(err.message));
+})();

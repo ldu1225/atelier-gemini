@@ -1,0 +1,676 @@
+"""Atelier Gemini v12:
+- Flagship 2K Nano Banana 3 rendering (mannequin, try-on, 360° turntable & Seolhyun back-glance pose)
+- Mandatory Gemini Helium (~1.3s) Visual QA Verification Gate BEFORE exposing any fitted image or angle
+- Canonical body-slot metadata enabling up to 12 simultaneous items (zero cross-slot deletion)
+- Full closet item deletion (+ restore defaults) across desktop & mobile
+- Mobile PWA Showcase Mode + Desktop QR Code Launcher + Resilient Gemini Live 1 Stylist
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import io
+import json
+import logging
+import re
+import threading
+import time
+import zipfile
+from collections import OrderedDict, defaultdict, deque
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, Callable
+from urllib.parse import urlsplit
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+
+from backend.config import (
+    ACCESSORY_SLOTS,
+    ASSETS_DIR,
+    BASE_DIR,
+    BODY_SLOTS,
+    CATEGORIES,
+    EXTENSION_ID,
+    FRONTEND_DIR,
+    GARMENTS_BY_ID,
+    GARMENTS_CATALOG,
+    IMAGE_PRIMARY_MODEL,
+    LAYER_ORDER,
+    LIVE_PRIMARY_MODEL,
+    MAX_IMAGE_BYTES,
+    MAX_WORN_SLOTS,
+    MODELS_BY_ID,
+    MODELS_CATALOG,
+    PUBLIC_APP_URL,
+    TEXT_FAST_MODEL,
+    TEXT_PRIMARY_MODEL,
+)
+from backend.services import fashion_ai, imaging, loop_watch, weather, web_fetch
+from backend.services.live_bridge import handle_live_websocket
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("atelier.main")
+
+EXTENSION_DIR = BASE_DIR / "extension"
+HOST_SPIN = json.loads((ASSETS_DIR / "host" / "spin.json").read_text(encoding="utf-8"))
+BOXES = json.loads((ASSETS_DIR / "cut" / "boxes.json").read_text(encoding="utf-8"))
+
+_VALID_EXTENSION_ID = EXTENSION_ID if re.fullmatch(r"[a-p]{32}", EXTENSION_ID) else ""
+_EXTENSION_APP_PLACEHOLDER = 'const APP = "https://YOUR_CLOUD_RUN_URL";'
+
+
+def _safe_public_origin(raw: str) -> str:
+    if not raw or any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        return ""
+    try:
+        sp = urlsplit(raw)
+        port = sp.port
+    except ValueError:
+        return ""
+    if not sp.hostname or sp.username or sp.password or not re.fullmatch(r"[a-z0-9.-]+", sp.hostname):
+        return ""
+    is_local = sp.hostname in ("localhost", "127.0.0.1")
+    if sp.scheme == "https" or (sp.scheme == "http" and is_local):
+        netloc = f"{sp.hostname}:{port}" if port else sp.hostname
+        return f"{sp.scheme}://{netloc}"
+    return ""
+
+
+_PUBLIC_ORIGIN = _safe_public_origin(PUBLIC_APP_URL)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    threading.Thread(target=imaging.warm_up, daemon=True).start()
+    watcher = asyncio.create_task(loop_watch.watch_loop())
+    yield
+    watcher.cancel()
+
+
+app = FastAPI(title="Atelier Gemini", version="13.1.1", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response: Response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(self), microphone=(self), geolocation=()"
+    frame_ancestors = f"chrome-extension://{_VALID_EXTENSION_ID}" if _VALID_EXTENSION_ID else "'none'"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; "
+        "img-src 'self' data: blob:; connect-src 'self' ws: wss:; media-src 'self' blob:; "
+        f"frame-ancestors {frame_ancestors}; object-src 'none'; base-uri 'none'; form-action 'self'"
+    )
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    elif request.url.path.startswith(("/js/", "/css/")) or request.url.path == "/":
+        response.headers["Cache-Control"] = "no-cache"
+    else:
+        response.headers["Cache-Control"] = "public, max-age=86400"
+    return response
+
+
+_hits: dict[str, deque] = defaultdict(deque)
+_ws_active: dict[str, int] = defaultdict(int)
+_hits_lock = threading.Lock()
+RATE_LIMIT, RATE_WINDOW = 300, 600
+MAX_WS_PER_IP = 12
+
+
+def rate_limit(request: Request) -> None:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    ip = forwarded.split(",")[-1].strip() or (request.client.host if request.client else "?")
+    now = time.monotonic()
+    with _hits_lock:
+        if len(_hits) > 5000:
+            _hits.clear()
+        q = _hits[ip]
+        while q and now - q[0] > RATE_WINDOW:
+            q.popleft()
+        if len(q) >= RATE_LIMIT:
+            raise HTTPException(429, "잠시 후 다시 시도해 주세요.")
+        q.append(now)
+
+
+def _run(label: str, fn: Callable[[], Any]) -> Any:
+    try:
+        return fn()
+    except (fashion_ai.UserError, web_fetch.FetchError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except HTTPException:
+        raise
+    except (ValueError, OSError) as exc:
+        logger.warning("%s rejected: %s", label, exc)
+        raise HTTPException(400, "읽을 수 없는 이미지입니다. JPG나 PNG로 다시 시도해 주세요.") from exc
+    except Exception as exc:
+        logger.exception("%s failed", label)
+        raise HTTPException(502, "처리하지 못했습니다. 잠시 후 다시 시도해 주세요.") from exc
+
+
+def _read(upload: UploadFile) -> bytes:
+    raw = upload.file.read(MAX_IMAGE_BYTES * 2 + 1)
+    if not raw or len(raw) > MAX_IMAGE_BYTES * 2:
+        raise HTTPException(413, "이미지는 14MB 이하만 사용할 수 있습니다.")
+    return raw
+
+
+def _decode(data_url: str, max_bytes: int = MAX_IMAGE_BYTES) -> bytes:
+    head, _, b64 = data_url.partition(",")
+    if not head.startswith("data:image/") or ";base64" not in head:
+        raise HTTPException(400, "잘못된 이미지 형식입니다.")
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except binascii.Error as exc:
+        raise HTTPException(400, "잘못된 이미지 형식입니다.") from exc
+    if not raw or len(raw) > max_bytes:
+        raise HTTPException(413, "이미지 용량이 허용 범위를 초과했습니다.")
+    return raw
+
+
+IMAGE_FIELD = Field(max_length=MAX_IMAGE_BYTES * 2)
+FaceRefDataUrl = Annotated[str, Field(max_length=2 * 1024 * 1024)]
+
+
+class AppearanceProfile(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    gender_presentation: str = Field(default="", max_length=32)
+    skin_tone: str = Field(default="", max_length=80)
+    personal_color: str = Field(default="", max_length=60)
+    hair_style: str = Field(default="", max_length=120)
+    face_features: str = Field(default="", max_length=120)
+    build_summary: str = Field(default="", max_length=120)
+    base_outfit: str = Field(default="", max_length=260)
+
+
+class ExtractRequest(BaseModel):
+    crop: str = IMAGE_FIELD
+    name: str = Field(max_length=60)
+    category: str = Field(max_length=10)
+    clean: bool = False
+
+
+class Layer(BaseModel):
+    category: str = Field(max_length=10)
+    id: str = Field(default="", max_length=60)
+    name: str = Field(default="", max_length=60)
+    slot: str = Field(default="", max_length=20)
+    acc_slot: str = Field(default="", max_length=20)
+    image: str = Field(default="", max_length=MAX_IMAGE_BYTES * 2)
+    style: str = Field(default="auto", max_length=20)
+    visible: bool = True
+
+
+class TryOnRequest(BaseModel):
+    person_id: str = Field(default="", max_length=40)
+    person: str = Field(default="", max_length=MAX_IMAGE_BYTES * 2)
+    face_refs: list[FaceRefDataUrl] = Field(default_factory=list, max_length=3)
+    appearance: AppearanceProfile = Field(default_factory=AppearanceProfile)
+    layers: list[Layer] = Field(min_length=1, max_length=MAX_WORN_SLOTS)
+    allow_existing_outer: bool = False
+
+
+class RequiredItem(BaseModel):
+    name: str = Field(default="", max_length=60)
+    category: str = Field(default="", max_length=12)
+    slot: str = Field(default="", max_length=20)
+
+
+class HologramAngleRequest(BaseModel):
+    photo: str = IMAGE_FIELD
+    angle: str = Field(max_length=24)
+    face_refs: list[FaceRefDataUrl] = Field(default_factory=list, max_length=3)
+    outfit_summary: str = Field(default="", max_length=260)
+    appearance: AppearanceProfile = Field(default_factory=AppearanceProfile)
+    has_outer: bool = False
+    required_items: list[RequiredItem] = Field(default_factory=list, max_length=MAX_WORN_SLOTS)
+
+
+class SizeItem(BaseModel):
+    name: str = Field(max_length=80)
+    category: str = Field(max_length=12)
+    brand: str = Field(default="", max_length=40)
+    price: str = Field(default="", max_length=30)
+    page: str = Field(default="", max_length=500)
+
+
+class SizeRecommendRequest(BaseModel):
+    items: list[SizeItem] = Field(min_length=1, max_length=MAX_WORN_SLOTS)
+    height_cm: int | None = Field(default=None, ge=120, le=220)
+    weight_kg: int | None = Field(default=None, ge=30, le=180)
+    fit_pref: str = Field(default="regular", max_length=16)
+    appearance: AppearanceProfile = Field(default_factory=AppearanceProfile)
+
+
+class TrendAskRequest(BaseModel):
+    query: str = Field(default="", max_length=160)
+    appearance: AppearanceProfile = Field(default_factory=AppearanceProfile)
+    favorites: list[Annotated[str, Field(max_length=24)]] = Field(default_factory=list, max_length=16)
+
+
+class WebGarmentSearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=160)
+    category: str = Field(default="", max_length=12)
+    appearance: AppearanceProfile = Field(default_factory=AppearanceProfile)
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "version": app.version,
+        "models": {
+            "image": IMAGE_PRIMARY_MODEL,
+            "image_resolution": "2K",
+            "text": TEXT_PRIMARY_MODEL,
+            "text_fast": TEXT_FAST_MODEL,
+            "live": LIVE_PRIMARY_MODEL,
+        },
+        "features": {
+            "guided_card_avatar_wizard": True,
+            "head_crop_clothing_erased_mannequin": True,
+            "appearance_memory": True,
+            "zero_ghosting_360": True,
+            "per_item_size_recommendation": True,
+            "trend_to_closet_with_brands": True,
+            "live_web_search_and_wear": True,
+            "slim_non_overlapping_card": True,
+            "blocked_url_search_resolution": True,
+            "live_gangnam_weather": True,
+            "accessories_and_legwear": True,
+            "gemini_shoe_tryon": True,
+            "user_name_gender_memory": True,
+            "chat_product_cards": True,
+            "accessory_slot_replacement": True,
+            "real_product_photo_search": True,
+            "no_pedestal_ring": True,
+            "live_chat_progress": True,
+            "clean_catalog_no_stockings": True,
+            "seolhyun_back_glance_pose": True,
+            "strict_no_coat_hallucination_lock": True,
+            "auto_gliding_layer_tray": True,
+            "mobile_pwa_and_qr": True,
+            "nano_banana_3_2k_tryon": True,
+            "helium_visual_qa_gate": True,
+            "unworn_slot_hallucination_lock": True,
+            "unlimited_distinct_slot_stacking": True,
+            "full_closet_item_deletion": True,
+            "voice_take_off": True,
+            "search_first_live": True,
+            "live_session_resumption": True,
+            "social_share_sheet": True,
+            "live_share_look": True,
+        },
+    }
+
+
+@app.get("/api/weather", dependencies=[Depends(rate_limit)])
+def get_weather() -> dict[str, Any]:
+    return weather.get_gangnam_weather()
+
+
+_SEARCH_ENGINE_HOSTS = ("google.", "search.naver.com", "bing.com", "pinterest.", "search.daum.net", "yahoo.")
+
+
+def _is_search_engine_host(raw: str) -> bool:
+    s = (raw or "").strip().lower()
+    if not s:
+        return False
+    try:
+        host = (urlsplit(s).hostname or "").lower() if "://" in s else s
+    except ValueError:
+        return False
+    return bool(host) and any(tok in host for tok in _SEARCH_ENGINE_HOSTS)
+
+
+@app.get("/api/catalog")
+def catalog() -> dict[str, Any]:
+    hide = {"rel_path"}
+    spin = {"model_host": HOST_SPIN}
+    return {
+        "models": [{k: v for k, v in m.items() if k not in hide} | {"box": BOXES[m["id"]]} | ({"spin": spin[m["id"]]} if m["id"] in spin else {}) for m in MODELS_CATALOG],
+        "garments": [{k: v for k, v in g.items() if k not in hide} for g in GARMENTS_CATALOG],
+        "extension_origin": f"chrome-extension://{_VALID_EXTENSION_ID}" if _VALID_EXTENSION_ID else "",
+        "public_app_url": f"{_PUBLIC_ORIGIN}/" if _PUBLIC_ORIGIN else "",
+        "has_mobile_qr": (ASSETS_DIR / "mobile_qr.png").is_file(),
+    }
+
+
+@app.post("/api/person", dependencies=[Depends(rate_limit)])
+def person(file: UploadFile = File()) -> dict[str, Any]:
+    raw = _read(file)
+    return _run("person", lambda: fashion_ai.prepare_person(raw))
+
+
+@app.post("/api/avatar/create", dependencies=[Depends(rate_limit)])
+def avatar_create(
+    file: UploadFile = File(),
+    file_left: UploadFile | None = File(default=None),
+    file_right: UploadFile | None = File(default=None),
+    mode: str = Form(default="mannequin", max_length=20),
+    height_cm: str = Form(default="", max_length=6),
+    weight_kg: str = Form(default="", max_length=6),
+) -> dict[str, Any]:
+    if mode not in {"mannequin", "original"}:
+        raise HTTPException(400, "지원하지 않는 아바타 모드입니다.")
+    front_raw = _read(file)
+    if mode == "original":
+        return _run("person", lambda: fashion_ai.prepare_person(front_raw))
+    left_raw = _read(file_left) if file_left is not None else None
+    right_raw = _read(file_right) if file_right is not None else None
+    h_val = int(height_cm) if height_cm.isascii() and height_cm.isdigit() and 120 <= int(height_cm) <= 220 else None
+    w_val = int(weight_kg) if weight_kg.isascii() and weight_kg.isdigit() and 30 <= int(weight_kg) <= 180 else None
+    return _run(
+        "mannequin",
+        lambda: fashion_ai.create_mannequin(front_raw, left_raw, right_raw, h_val, w_val),
+    )
+
+
+@app.post("/api/import/detect", dependencies=[Depends(rate_limit)])
+def import_detect(
+    file: UploadFile | None = File(default=None),
+    url: str = Form(default="", max_length=2000),
+    title: str = Form(default="", max_length=200),
+    referer: str = Form(default="", max_length=2000),
+    page: str = Form(default="", max_length=2000),
+    brand: str = Form(default="", max_length=60),
+    price: str = Form(default="", max_length=40),
+    retailer: str = Form(default="", max_length=60),
+    allow_search_fallback: bool = Form(default=True),
+) -> dict[str, Any]:
+    def work() -> dict[str, Any]:
+        if file is not None:
+            found = web_fetch.Fetched(image=_read(file))
+            items = fashion_ai.detect_garments(found.image, title)
+            first = items[0]
+            raw_page = page.strip() or referer.strip()
+            sanitized_page = "" if _is_search_engine_host(raw_page) else fashion_ai._sanitize_public_url(raw_page, keep_query=True)
+            eff_brand = brand.strip() or first.get("brand", "")
+            eff_price = fashion_ai.one_price(price) or first.get("price", "")
+            eff_retailer = "" if _is_search_engine_host(retailer) else retailer.strip()
+            eff_retailer = eff_retailer or first.get("retailer", "")
+            if not eff_price or not eff_brand or not eff_retailer:
+                meta = fashion_ai.enrich_garment_metadata(
+                    first.get("name", ""), eff_brand, title, sanitized_page, eff_price, eff_retailer
+                )
+                eff_brand = eff_brand or meta.get("brand", "")
+                eff_price = eff_price or meta.get("price", "")
+                eff_retailer = eff_retailer or meta.get("retailer", "")
+                sanitized_page = sanitized_page or meta.get("page", "")
+                if not first.get("brand"):
+                    first["brand"] = eff_brand
+                if not first.get("price"):
+                    first["price"] = eff_price
+                if not first.get("retailer"):
+                    first["retailer"] = eff_retailer
+            return {
+                "items": items,
+                "title": title,
+                "brand": eff_brand if len(items) == 1 else "",
+                "price": eff_price if len(items) == 1 else "",
+                "retailer": eff_retailer if len(items) == 1 else "",
+                "page": sanitized_page,
+            }
+        if not url:
+            raise HTTPException(400, "이미지나 링크가 필요합니다.")
+        try:
+            found = web_fetch.fetch_product(url, referer=referer)
+        except web_fetch.FetchError as exc:
+            if not (allow_search_fallback and exc.allow_search_fallback and exc.canonical_url):
+                raise
+            logger.info("Direct fetch declined for %s; resolving via Google Search grounding", exc.canonical_url[:80])
+            return fashion_ai.resolve_blocked_product_url(exc.canonical_url)
+        items = fashion_ai.detect_garments(found.image, found.title or title)
+        first = items[0]
+        raw_page = page.strip() or referer.strip() or url
+        sanitized_page = "" if _is_search_engine_host(raw_page) else fashion_ai._sanitize_public_url(raw_page, keep_query=True)
+        eff_brand = brand.strip() or first.get("brand", "")
+        eff_price = price.strip() or found.price or first.get("price", "")
+        eff_retailer = "" if _is_search_engine_host(retailer) else retailer.strip()
+        eff_retailer = eff_retailer or first.get("retailer", "")
+        if not eff_price or not eff_brand or not eff_retailer:
+            meta = fashion_ai.enrich_garment_metadata(
+                first.get("name", ""), eff_brand, found.title or title, sanitized_page, eff_price, eff_retailer
+            )
+            eff_brand = eff_brand or meta.get("brand", "")
+            eff_price = eff_price or meta.get("price", "")
+            eff_retailer = eff_retailer or meta.get("retailer", "")
+            sanitized_page = sanitized_page or meta.get("page", "")
+            if not first.get("brand"):
+                first["brand"] = eff_brand
+            if not first.get("price"):
+                first["price"] = eff_price
+            if not first.get("retailer"):
+                first["retailer"] = eff_retailer
+        return {
+            "items": items,
+            "title": found.title or title,
+            "brand": eff_brand if len(items) == 1 else "",
+            "price": eff_price if len(items) == 1 else "",
+            "retailer": eff_retailer if len(items) == 1 else "",
+            "page": sanitized_page,
+        }
+
+    return _run("detect", work)
+
+
+@app.post("/api/import/extract", dependencies=[Depends(rate_limit)])
+def import_extract(req: ExtractRequest) -> dict[str, Any]:
+    if req.category not in CATEGORIES:
+        raise HTTPException(400, "지원하지 않는 종류입니다.")
+    raw = _decode(req.crop)
+    return _run("extract", lambda: fashion_ai.extract_garment(raw, req.name, req.category, req.clean))
+
+
+@app.post("/api/import/search", dependencies=[Depends(rate_limit)])
+def import_search(req: WebGarmentSearchRequest) -> dict[str, Any]:
+    if req.category and req.category not in CATEGORIES:
+        raise HTTPException(400, "지원하지 않는 종류입니다.")
+    return _run(
+        "search_garment",
+        lambda: fashion_ai.search_and_create_garment(req.query, req.category, req.appearance.model_dump()),
+    )
+
+
+@app.post("/api/tryon", dependencies=[Depends(rate_limit)])
+def tryon(req: TryOnRequest) -> dict[str, Any]:
+    if req.person:
+        person_raw = _decode(req.person)
+    elif req.person_id in MODELS_BY_ID:
+        person_raw = (ASSETS_DIR / MODELS_BY_ID[req.person_id]["rel_path"]).read_bytes()
+    else:
+        raise HTTPException(400, "내 마네킹을 먼저 골라 주세요.")
+
+    face_raws = [_decode(f, max_bytes=1_500_000) for f in req.face_refs if f]
+    items: list[dict[str, Any]] = []
+    for layer in sorted((l for l in req.layers if l.visible), key=lambda l: LAYER_ORDER.get(l.category, 9)):
+        if layer.category not in CATEGORIES:
+            raise HTTPException(400, "지원하지 않는 종류입니다.")
+        if layer.style not in fashion_ai.VALID_STYLES:
+            raise HTTPException(400, "지원하지 않는 스타일 옵션입니다.")
+        if layer.acc_slot and layer.acc_slot not in ACCESSORY_SLOTS:
+            raise HTTPException(400, "지원하지 않는 액세서리 부위입니다.")
+        if layer.slot and layer.slot not in BODY_SLOTS:
+            raise HTTPException(400, "지원하지 않는 착용 부위입니다.")
+        if layer.id in GARMENTS_BY_ID:
+            g_meta = GARMENTS_BY_ID[layer.id]
+            raw = (ASSETS_DIR / g_meta["rel_path"]).read_bytes()
+            name = g_meta["name"]
+            category = g_meta["category"]
+            acc_slot = g_meta.get("acc_slot", "")
+            slot = g_meta.get("slot", acc_slot or category)
+        elif layer.image:
+            raw = _decode(layer.image)
+            name = layer.name or layer.category
+            category = layer.category
+            if category == "accessory":
+                acc_slot = layer.acc_slot or (layer.slot if layer.slot in ACCESSORY_SLOTS else "")
+                slot = acc_slot or fashion_ai.infer_accessory_slot(name)
+            else:
+                acc_slot = ""
+                slot = category
+        else:
+            raise HTTPException(400, "옷 정보를 찾을 수 없습니다.")
+        items.append({"raw": raw, "category": category, "name": name, "slot": slot, "acc_slot": acc_slot, "style": layer.style})
+
+    if not items:
+        raise HTTPException(400, "표시할 옷을 하나 이상 선택해 주세요.")
+    return _run(
+        "tryon",
+        lambda: fashion_ai.try_on(
+            person_raw, items, face_raws, req.appearance.model_dump(), req.allow_existing_outer
+        ),
+    )
+
+
+@app.post("/api/hologram/angle", dependencies=[Depends(rate_limit)])
+def hologram_angle(req: HologramAngleRequest) -> dict[str, Any]:
+    if req.angle not in fashion_ai.HOLOGRAM_ANGLES and req.angle not in fashion_ai.MOTION_POSES:
+        raise HTTPException(400, "지원하지 않는 회전 각도입니다.")
+    raw = _decode(req.photo)
+    face_raws = [_decode(f, max_bytes=1_500_000) for f in req.face_refs if f]
+    return _run(
+        f"hologram:{req.angle}",
+        lambda: fashion_ai.generate_hologram_angle(
+            raw,
+            req.angle,
+            face_raws,
+            req.outfit_summary,
+            req.appearance.model_dump(),
+            req.has_outer,
+            [i.model_dump() for i in req.required_items],
+        ),
+    )
+
+
+@app.post("/api/size-recommend", dependencies=[Depends(rate_limit)])
+def size_recommend(req: SizeRecommendRequest) -> dict[str, Any]:
+    if req.fit_pref not in {"slim", "regular", "loose"}:
+        raise HTTPException(400, "지원하지 않는 핏 옵션입니다.")
+    if any(i.category not in CATEGORIES for i in req.items):
+        raise HTTPException(400, "지원하지 않는 의류 종류입니다.")
+    return _run(
+        "size",
+        lambda: fashion_ai.recommend_size(
+            [i.model_dump() for i in req.items],
+            req.height_cm,
+            req.weight_kg,
+            req.fit_pref,
+            req.appearance.model_dump(),
+        ),
+    )
+
+
+_trends_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_trends_lock = threading.Lock()
+
+
+def _cached_trends(query: str, appearance: dict[str, Any] | None = None, favorites: list[str] | None = None) -> dict[str, Any]:
+    clean_app = fashion_ai.clean_appearance(appearance)
+    gender = clean_app.get("gender_presentation", "")
+    pcolor = clean_app.get("personal_color", "")
+    skintone = clean_app.get("skin_tone", "")
+    liked = [" ".join(f.split()) for f in favorites or [] if f.strip()]
+    key = f"{gender}|{pcolor}|{skintone}|{','.join(liked)}|{' '.join((query or '').strip().lower().split())[:160]}"
+    now = time.monotonic()
+    with _trends_lock:
+        hit = _trends_cache.get(key)
+        if hit and now - hit[0] < 3600:
+            _trends_cache.move_to_end(key)
+            return hit[1]
+    result = _run("trends", lambda: fashion_ai.fetch_trends(query, clean_app, liked))
+    with _trends_lock:
+        _trends_cache[key] = (now, result)
+        _trends_cache.move_to_end(key)
+        while len(_trends_cache) > 16:
+            _trends_cache.popitem(last=False)
+    return result
+
+
+@app.get("/api/trends", dependencies=[Depends(rate_limit)])
+def trends(q: str = Query(default="", max_length=160)) -> dict[str, Any]:
+    return _cached_trends(q)
+
+
+@app.post("/api/trends/ask", dependencies=[Depends(rate_limit)])
+def trends_ask(req: TrendAskRequest) -> dict[str, Any]:
+    return _cached_trends(req.query, req.appearance.model_dump(), req.favorites)
+
+
+@app.websocket("/ws/live")
+async def ws_live(websocket: WebSocket) -> None:
+    origin = websocket.headers.get("origin", "")
+    host = websocket.headers.get("host", "")
+    if origin:
+        parsed = urlsplit(origin)
+        if parsed.scheme not in ("http", "https") or parsed.netloc != host:
+            await websocket.close(code=1008)
+            return
+    forwarded = websocket.headers.get("x-forwarded-for", "")
+    ip = forwarded.split(",")[-1].strip() or (websocket.client.host if websocket.client else "?")
+    now = time.monotonic()
+    with _hits_lock:
+        if len(_hits) > 5000:
+            _hits.clear()
+        q = _hits[ip]
+        while q and now - q[0] > RATE_WINDOW:
+            q.popleft()
+        if len(q) >= RATE_LIMIT or _ws_active[ip] >= MAX_WS_PER_IP:
+            await websocket.close(code=1008)
+            return
+        q.append(now)
+        _ws_active[ip] += 1
+    try:
+        await handle_live_websocket(websocket)
+    finally:
+        with _hits_lock:
+            _ws_active[ip] = max(0, _ws_active[ip] - 1)
+            if _ws_active[ip] == 0:
+                _ws_active.pop(ip, None)
+
+
+@app.get("/extension.zip")
+def extension_zip() -> Response:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(EXTENSION_DIR.rglob("*")):
+            if not path.is_file() or path.name.startswith(".") or ".local." in path.name:
+                continue
+            rel = path.relative_to(EXTENSION_DIR)
+            arcname = f"atelier-gemini-extension/{rel}"
+            if rel.as_posix() == "panel.js" and _PUBLIC_ORIGIN:
+                text = path.read_text(encoding="utf-8").replace(
+                    _EXTENSION_APP_PLACEHOLDER, f"const APP = {json.dumps(_PUBLIC_ORIGIN)};"
+                )
+                zf.writestr(arcname, text.encode("utf-8"))
+            else:
+                zf.write(path, arcname)
+    return Response(
+        buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="atelier-gemini-extension.zip"'},
+    )
+
+
+for name in ("assets", "css", "js", "fonts"):
+    app.mount(f"/{name}", StaticFiles(directory=str(FRONTEND_DIR / name)), name=name)
+
+
+@app.get("/manifest.webmanifest")
+def manifest() -> FileResponse:
+    return FileResponse(str(FRONTEND_DIR / "manifest.webmanifest"), media_type="application/manifest+json")
+
+
+@app.get("/favicon.ico")
+def favicon() -> FileResponse:
+    return FileResponse(str(ASSETS_DIR / "favicon.png"), media_type="image/png")
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(str(FRONTEND_DIR / "index.html"))

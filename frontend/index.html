@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#1b2733" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Atelier Gemini" />
+  <title>Atelier Gemini · 360° 프라이빗 피팅 아틀리에</title>
+  <meta name="description" content="내 전신 마네킹에 웹에서 고른 옷과 최신 트렌드 브랜드 의상을 입히고 360도 회전과 맞춤 사이즈 추천을 확인합니다." />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/assets/favicon.png" />
+  <link rel="apple-touch-icon" href="/assets/favicon.png" />
+  <link rel="preload" href="/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/css/style.css" />
+  <script src="/js/live.js" defer></script>
+  <script src="/js/share.js" defer></script>
+  <script src="/js/app.js" defer></script>
+</head>
+<body class="holo-alive">
+  <svg width="0" height="0" class="sprite" aria-hidden="true">
+    <symbol id="i-trend" viewBox="0 0 24 24"><path d="M4 16.5 9.5 11l3.5 3.5L20 7.5M15 7.5h5v5" /></symbol>
+    <symbol id="i-closet" viewBox="0 0 24 24"><path d="M12 8.2V7a2.1 2.1 0 1 0-2.1-2.1M12 8.2 3.6 14.6A1.4 1.4 0 0 0 4.4 17h15.2a1.4 1.4 0 0 0 .8-2.4z" /></symbol>
+    <symbol id="i-voice" viewBox="0 0 24 24"><path d="M12 4v16M8 8v8M16 8v8M4.5 10.5v3M19.5 10.5v3" /></symbol>
+    <symbol id="i-looks" viewBox="0 0 24 24"><path d="M12 19.5s-7.5-4.4-7.5-9.8A4.2 4.2 0 0 1 12 7.1a4.2 4.2 0 0 1 7.5 2.6c0 5.4-7.5 9.8-7.5 9.8Z" /></symbol>
+    <symbol id="i-instagram" viewBox="0 0 24 24"><path d="M7.0301.084c-1.2768.0602-2.1487.264-2.911.5634-.7888.3075-1.4575.72-2.1228 1.3877-.6652.6677-1.075 1.3368-1.3802 2.127-.2954.7638-.4956 1.6365-.552 2.914-.0564 1.2775-.0689 1.6882-.0626 4.947.0062 3.2586.0206 3.6671.0825 4.9473.061 1.2765.264 2.1482.5635 2.9107.308.7889.72 1.4573 1.388 2.1228.6679.6655 1.3365 1.0743 2.1285 1.38.7632.295 1.6361.4961 2.9134.552 1.2773.056 1.6884.069 4.9462.0627 3.2578-.0062 3.668-.0207 4.9478-.0814 1.28-.0607 2.147-.2652 2.9098-.5633.7889-.3086 1.4578-.72 2.1228-1.3881.665-.6682 1.0745-1.3378 1.3795-2.1284.2957-.7632.4966-1.636.552-2.9124.056-1.2809.0692-1.6898.063-4.948-.0063-3.2583-.021-3.6668-.0817-4.9465-.0607-1.2797-.264-2.1487-.5633-2.9117-.3084-.7889-.72-1.4568-1.3876-2.1228C21.2982 1.33 20.628.9208 19.8378.6165 19.074.321 18.2017.1197 16.9244.0645 15.6471.0093 15.236-.005 11.977.0014 8.718.0076 8.31.0215 7.0301.0839m.1402 21.6932c-1.17-.0509-1.8053-.2453-2.2287-.408-.5606-.216-.96-.4771-1.3819-.895-.422-.4178-.6811-.8186-.9-1.378-.1644-.4234-.3624-1.058-.4171-2.228-.0595-1.2645-.072-1.6442-.079-4.848-.007-3.2037.0053-3.583.0607-4.848.05-1.169.2456-1.805.408-2.2282.216-.5613.4762-.96.895-1.3816.4188-.4217.8184-.6814 1.3783-.9003.423-.1651 1.0575-.3614 2.227-.4171 1.2655-.06 1.6447-.072 4.848-.079 3.2033-.007 3.5835.005 4.8495.0608 1.169.0508 1.8053.2445 2.228.408.5608.216.96.4754 1.3816.895.4217.4194.6816.8176.9005 1.3787.1653.4217.3617 1.056.4169 2.2263.0602 1.2655.0739 1.645.0796 4.848.0058 3.203-.0055 3.5834-.061 4.848-.051 1.17-.245 1.8055-.408 2.2294-.216.5604-.4763.96-.8954 1.3814-.419.4215-.8181.6811-1.3783.9-.4224.1649-1.0577.3617-2.2262.4174-1.2656.0595-1.6448.072-4.8493.079-3.2045.007-3.5825-.006-4.848-.0608M16.953 5.5864A1.44 1.44 0 1 0 18.39 4.144a1.44 1.44 0 0 0-1.437 1.4424M5.8385 12.012c.0067 3.4032 2.7706 6.1557 6.173 6.1493 3.4026-.0065 6.157-2.7701 6.1506-6.1733-.0065-3.4032-2.771-6.1565-6.174-6.1498-3.403.0067-6.156 2.771-6.1496 6.1738M8 12.0077a4 4 0 1 1 4.008 3.9921A3.9996 3.9996 0 0 1 8 12.0077" /></symbol>
+    <symbol id="i-threads" viewBox="0 0 24 24"><path d="M12.186 24h-.007c-3.581-.024-6.334-1.205-8.184-3.509C2.35 18.44 1.5 15.586 1.472 12.01v-.017c.03-3.579.879-6.43 2.525-8.482C5.845 1.205 8.6.024 12.18 0h.014c2.746.02 5.043.725 6.826 2.098 1.677 1.29 2.858 3.13 3.509 5.467l-2.04.569c-1.104-3.96-3.898-5.984-8.304-6.015-2.91.022-5.11.936-6.54 2.717C4.307 6.504 3.616 8.914 3.589 12c.027 3.086.718 5.496 2.057 7.164 1.43 1.783 3.631 2.698 6.54 2.717 2.623-.02 4.358-.631 5.8-2.045 1.647-1.613 1.618-3.593 1.09-4.798-.31-.71-.873-1.3-1.634-1.75-.192 1.352-.622 2.446-1.284 3.272-.886 1.102-2.14 1.704-3.73 1.79-1.202.065-2.361-.218-3.259-.801-1.063-.689-1.685-1.74-1.752-2.964-.065-1.19.408-2.285 1.33-3.082.88-.76 2.119-1.207 3.583-1.291a13.853 13.853 0 0 1 3.02.142c-.126-.742-.375-1.332-.75-1.757-.513-.586-1.308-.883-2.359-.89h-.029c-.844 0-1.992.232-2.721 1.32L7.734 7.847c.98-1.454 2.568-2.256 4.478-2.256h.044c3.194.02 5.097 1.975 5.287 5.388.108.046.216.094.321.142 1.49.7 2.58 1.761 3.154 3.07.797 1.82.871 4.79-1.548 7.158-1.85 1.81-4.094 2.628-7.277 2.65Zm1.003-11.69c-.242 0-.487.007-.739.021-1.836.103-2.98.946-2.916 2.143.067 1.256 1.452 1.839 2.784 1.767 1.224-.065 2.818-.543 3.086-3.71a10.5 10.5 0 0 0-2.215-.221z" /></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z" /></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 14.5V4M8 7.5 12 3.5l4 4M6 11.5v7A1.5 1.5 0 0 0 7.5 20h9a1.5 1.5 0 0 0 1.5-1.5v-7" /></symbol>
+    <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6" /><path d="M5 19.5c.8-3.5 3.5-5.3 7-5.3s6.2 1.8 7 5.3" /></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6" /></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.500-6.500Z" /></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" /></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="m14.5 5.5-6.5 6.5 6.5 6.5" /></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9.5 5.5 6.5 6.5-6.5 6.5" /></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7H8l1.5-2.5h5L16 7h2.5A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z" /><circle cx="12" cy="13" r="3.5" /></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="15" rx="2.5" /><circle cx="9" cy="9.5" r="1.5" /><path d="m5 17 4.5-4.5 3 3 2.5-2.5 4.5 4.5" /></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" /><circle cx="12" cy="12" r="2.6" /></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 10.7a2.5 2.5 0 0 0 3.4 3.4M6.7 6.8C4.4 8.3 2.8 10.6 2.5 12c.8 1.9 4.1 6 9.5 6 1.7 0 3.2-.4 4.5-1M14.2 6.3c4 .8 6.7 4 7.3 5.7-.3.8-1.2 2.2-2.6 3.5" /></symbol>
+    <symbol id="i-switch" viewBox="0 0 24 24"><path d="M7 7h10l-2.5-2.5M17 17H7l2.5 2.5" /></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7" /></symbol>
+    <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M3 3l18 18M9 9v2.5a3 3 0 0 0 5.1 2.1M15 10.5V6.5a3 3 0 0 0-5.6-1.5M5.5 11.5a6.5 6.5 0 0 0 9.6 5.7M12 18v3M8.5 21h7" /></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" /><path d="M12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.5 18h9.5a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.1 8.8 3.8 3.8 0 0 0 7.5 18Z" /></symbol>
+    <symbol id="i-rain" viewBox="0 0 24 24"><path d="M7 15h10a3.5 3.5 0 0 0 .7-6.9A5 5 0 0 0 7.9 7 3.5 3.5 0 0 0 7 15Z" /><path d="m9 18-1 3M13 18l-1 3M17 18l-1 3" /></symbol>
+    <symbol id="i-snow" viewBox="0 0 24 24"><path d="M7 15h10a3.5 3.5 0 0 0 .7-6.9A5 5 0 0 0 7.9 7 3.5 3.5 0 0 0 7 15Z" /><circle cx="9" cy="19" r="1" /><circle cx="13" cy="20" r="1" /><circle cx="17" cy="19" r="1" /></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" /><path d="M10.5 18h3" /></symbol>
+  </svg>
+
+  <div class="room" aria-hidden="true"></div>
+
+  <nav class="cats glass" id="cats" aria-label="옷 종류"></nav>
+
+  <nav class="rail glass" aria-label="메뉴">
+    <button type="button" id="open-closet" class="mobile-only" aria-label="옷장"><svg><use href="#i-closet" /></svg><span>옷장</span></button>
+    <button type="button" id="open-trends" aria-label="패션 트렌드 탐색"><svg><use href="#i-trend" /></svg><span>트렌드</span></button>
+    <button type="button" id="open-voice" aria-label="라이브 스타일리스트"><span class="spark" aria-hidden="true"></span><span>라이브</span></button>
+    <button type="button" id="open-looks" aria-label="저장한 룩"><svg><use href="#i-looks" /></svg><span>내 룩</span><b id="looks-count" hidden></b></button>
+    <button type="button" id="open-mobile" class="desktop-only" aria-label="휴대폰에서 열기"><svg><use href="#i-phone" /></svg><span>모바일</span></button>
+  </nav>
+
+  <main class="panel glass" id="panel">
+    <header class="panel-head">
+      <div class="brand-wrap">
+        <button type="button" class="brand" id="open-tech" aria-label="Atelier Gemini 기술 구성 보기">Atelier Gemini</button>
+        <button type="button" class="weather-pill" id="weather-pill" aria-expanded="false" aria-controls="weather-pop" hidden>
+          <svg id="weather-icon" aria-hidden="true"><use href="#i-sun" /></svg>
+          <span id="weather-text"></span>
+        </button>
+        <button type="button" class="tech-btn" id="open-tech-icon" aria-label="기술 구성 보기"><img src="/assets/gcp/ai.svg" alt="" width="20" height="20" /></button>
+      </div>
+      <button type="button" class="btn" id="open-photo"><svg><use href="#i-person" /></svg><span>내 마네킹</span></button>
+      <button type="button" class="btn solid" id="open-import"><svg><use href="#i-plus" /></svg><span>옷 가져오기</span></button>
+    </header>
+
+    <section class="stage" id="stage" aria-label="360도 피팅 스테이지">
+      <div class="track" id="track"></div>
+      <button type="button" class="arrow prev" id="prev" aria-label="이전 옷"><svg><use href="#i-left" /></svg></button>
+      <button type="button" class="arrow next" id="next" aria-label="다음 옷"><svg><use href="#i-right" /></svg></button>
+
+      <div class="person" id="person" role="application" aria-label="좌우로 드래그해 360도 회전">
+        <div class="holo-rig" id="holo-rig"></div>
+      </div>
+
+      <div class="callouts" id="callouts"></div>
+    </section>
+  </main>
+
+  <section class="card glass" id="card" aria-live="polite">
+    <div class="card-top">
+      <h1 id="card-title"></h1>
+    </div>
+    <div class="card-row">
+      <div class="layers" id="layers"></div>
+      <button type="button" class="btn sm" id="open-detail" hidden>상세</button>
+      <button type="button" class="btn sm" id="compare" hidden>원래 모습</button>
+      <button type="button" class="btn sm" id="share" aria-label="공유" hidden><svg><use href="#i-share" /></svg><span>공유</span></button>
+      <button type="button" class="btn sm solid" id="save" hidden>저장</button>
+    </div>
+  </section>
+
+  <section class="grid-wrap" aria-label="옷장">
+    <header class="closet-head" id="closet-head">
+      <h2>옷장</h2>
+      <button type="button" class="x" id="closet-close" aria-label="옷장 닫기"><svg><use href="#i-close" /></svg></button>
+    </header>
+    <div class="grid" id="grid"></div>
+  </section>
+
+  <div class="toast glass" id="toast" role="status" popover="manual" hidden></div>
+  <div class="drop" id="drop" hidden><p>여기에 놓으면 바로 입혀봅니다</p></div>
+
+  <div class="weather-pop" id="weather-pop" role="status" hidden></div>
+
+  <section class="intro" id="intro" aria-label="소개 영상" hidden>
+    <video id="intro-video" playsinline preload="auto"></video>
+    <button type="button" class="intro-start" id="intro-start"><svg><use href="#i-play" /></svg><span>시작하기</span></button>
+    <button type="button" class="btn sm intro-skip" id="intro-skip">건너뛰기</button>
+  </section>
+
+  <dialog class="sheet glass tech" id="tech-sheet" aria-labelledby="tech-title">
+    <button type="button" class="x" data-close aria-label="닫기"><svg><use href="#i-close" /></svg></button>
+    <h2 id="tech-title">Google Cloud 위에서 이렇게 움직입니다</h2>
+    <div id="tech-body"></div>
+    <button type="button" class="btn" id="replay-intro">소개 영상 다시 보기</button>
+  </dialog>
+
+  <dialog class="sheet glass" id="import-sheet" aria-labelledby="import-title">
+    <button type="button" class="x" data-close aria-label="닫기"><svg><use href="#i-close" /></svg></button>
+    <h2 id="import-title">입어보고 싶은 옷을 가져오세요</h2>
+    <div id="import-form">
+      <button type="button" class="btn solid wide" id="capture-tab-btn" hidden>현재 열려 있는 쇼핑 화면에서 바로 찾기</button>
+      <label class="dropbox" id="dropbox" tabindex="0">
+        <svg><use href="#i-image" /></svg>
+        <strong id="dropbox-main">상품 이미지를 복사해서 붙여넣기</strong>
+        <span id="dropbox-sub">캡처 화면도 됩니다. 눌러서 파일을 고를 수도 있습니다.</span>
+        <input type="file" id="import-file" accept="image/*" />
+      </label>
+      <button type="button" class="btn wide" id="paste-btn">클립보드에서 붙여넣기</button>
+      <form class="field" id="url-form">
+        <input id="url-input" type="text" autocomplete="off" placeholder="상품 링크나 이름" aria-label="상품 주소 또는 검색어" />
+        <button type="submit" class="btn solid">가져오기</button>
+      </form>
+      <details class="ext">
+        <summary>쇼핑몰에서 우클릭으로 바로 입혀보기 (v1.3.0)</summary>
+        <ol>
+          <li><a href="/extension.zip" download>크롬 확장 프로그램 v1.3.0</a>을 내려받아 압축을 풉니다.</li>
+          <li>주소창에 <code>chrome://extensions</code>를 열고 개발자 모드를 켠 뒤 폴더를 로드(기존 설치분은 새로고침)합니다.</li>
+          <li>구글 이미지·디올·버버리·네이버 등에서 우클릭 → ‘내 사진에 입혀보기’를 누르면 브랜드·가격·구매처 정보까지 자동으로 함께 가져옵니다.</li>
+        </ol>
+      </details>
+    </div>
+    <div id="import-pick" hidden>
+      <p class="sub">어떤 옷을 입어볼까요?</p>
+      <div class="picks" id="picks"></div>
+    </div>
+    <div id="import-busy" class="busy" hidden><i></i><p id="import-status"></p></div>
+    <p class="err" id="import-error" role="alert" hidden></p>
+  </dialog>
+
+  <dialog class="sheet glass" id="photo-sheet" aria-labelledby="photo-title">
+    <button type="button" class="x" data-close aria-label="닫기"><svg><use href="#i-close" /></svg></button>
+    <h2 id="photo-title">내 마네킹</h2>
+    <div id="photo-form">
+      <div class="profile-box">
+        <p class="profile-title">프로필 (선택)</p>
+        <label class="metric name-field"><span>이름</span><input id="prof-name" type="text" maxlength="24" placeholder="스타일리스트가 부를 이름" /></label>
+        <div class="seg three" id="prof-gender" role="group" aria-label="성별">
+          <button type="button" data-gender="" aria-pressed="true">성별 자동</button>
+          <button type="button" data-gender="여성" aria-pressed="false">여성</button>
+          <button type="button" data-gender="남성" aria-pressed="false">남성</button>
+        </div>
+        <div class="profile-row">
+          <label class="metric"><span>키</span><input id="prof-height" type="number" min="120" max="220" placeholder="예: 165" /><b>cm</b></label>
+          <label class="metric"><span>몸무게</span><input id="prof-weight" type="number" min="30" max="180" placeholder="예: 54" /><b>kg</b></label>
+        </div>
+        <div class="seg three" id="fit-pref" role="group" aria-label="선호 핏">
+          <button type="button" data-fit="slim" aria-pressed="false">슬림 핏</button>
+          <button type="button" data-fit="regular" aria-pressed="true">정사이즈</button>
+          <button type="button" data-fit="loose" aria-pressed="false">여유 핏</button>
+        </div>
+        <div class="taste" id="taste-brands"></div>
+        <div class="taste" id="taste-colors"></div>
+      </div>
+
+      <div class="appearance-card" id="appearance-card" hidden>
+        <p class="profile-title">기억된 내 스타일</p>
+        <div class="app-tags" id="app-tags"></div>
+      </div>
+
+      <div class="seg" id="avatar-mode" role="group" aria-label="생성 방식">
+        <button type="button" data-mode="mannequin" aria-pressed="true">흰 티·청바지</button>
+        <button type="button" data-mode="original" aria-pressed="false">사진 그대로</button>
+      </div>
+
+      <!-- Unified Card-Guided Avatar Entry (NO static front/left/right tabs!) -->
+      <div id="photo-entry">
+        <button type="button" class="btn solid wide wiz-start" id="start-wizard">
+          <svg><use href="#i-camera" /></svg><span>촬영해서 만들기</span>
+        </button>
+        <label class="dropbox compact" tabindex="0">
+          <svg><use href="#i-image" /></svg>
+          <strong>사진 고르기</strong>
+          <span id="file-mode-hint">정면 1장이면 됩니다. 좌우 사진을 더하면 얼굴이 더 정확해집니다.</span>
+          <input type="file" id="photo-file-input" accept="image/*" multiple />
+        </label>
+      </div>
+
+      <!-- Step-by-Step Guided Camera Card Wizard -->
+      <div class="wizard-box" id="wizard-box" hidden>
+        <div class="wiz-steps" id="wiz-steps">
+          <span class="wiz-step" data-wstep="0">1 정면</span>
+          <span class="wiz-step" data-wstep="1">2 왼쪽 35°</span>
+          <span class="wiz-step" data-wstep="2">3 오른쪽 35°</span>
+        </div>
+        <div class="wiz-card">
+          <p class="wiz-title" id="wiz-title">1단계 · 정면을 자연스럽게 바라봐 주세요</p>
+          <p class="wiz-desc" id="wiz-desc">피부톤·헤어스타일·얼굴 윤곽만 추출해 깔끔한 흰 티·청바지 마네킹을 만듭니다.</p>
+        </div>
+        <div class="cam-frame">
+          <video id="cam-video" autoplay playsinline muted></video>
+          <div class="cam-guide" id="cam-guide" aria-hidden="true"></div>
+          <span class="cam-count" id="cam-count" hidden>3</span>
+        </div>
+        <div class="wiz-thumbs" id="wiz-thumbs" hidden></div>
+        <div class="cam-actions">
+          <button type="button" class="btn sm" id="cam-flip"><svg><use href="#i-switch" /></svg><span>전환</span></button>
+          <button type="button" class="btn sm" id="cam-timer">3초 촬영</button>
+          <button type="button" class="btn sm solid" id="cam-snap">촬영</button>
+          <button type="button" class="btn sm" id="wiz-finish-now" hidden>여기까지로 바로 생성</button>
+          <button type="button" class="btn sm" id="cam-stop">취소</button>
+        </div>
+      </div>
+
+      <p class="sub">샘플 모델로 보기</p>
+      <div class="models" id="models"></div>
+      <p class="note">사진, 피부톤·헤어 분석, 신체 정보는 이 브라우저에만 저장됩니다.</p>
+      <button type="button" class="link" id="forget" hidden>이 브라우저에서 내 마네킹 지우기</button>
+      <button type="button" class="link" id="restore-closet" hidden>옷장에서 삭제한 기본 옷 복원</button>
+    </div>
+    <div id="photo-busy" class="busy" hidden><i></i><p id="photo-busy-text">내 피부톤·헤어스타일·얼굴을 반영한 흰 티·청바지 전신 마네킹을 생성하고 있습니다</p></div>
+    <p class="err" id="photo-error" role="alert" hidden></p>
+  </dialog>
+
+  <dialog class="sheet glass" id="trend-sheet" aria-labelledby="trend-title">
+    <button type="button" class="x" data-close aria-label="닫기"><svg><use href="#i-close" /></svg></button>
+    <h2 id="trend-title">트렌드</h2>
+    <form class="field" id="trend-form">
+      <input id="trend-input" type="search" autocomplete="off" placeholder="예: 파리 갈라룩" aria-label="트렌드 검색어" />
+      <button type="submit" class="btn solid">찾기</button>
+    </form>
+    <div class="chips" id="trend-chips"></div>
+    <div id="trend-body"></div>
+  </dialog>
+
+  <dialog class="sheet glass" id="looks-sheet" aria-labelledby="looks-title">
+    <button type="button" class="x" data-close aria-label="닫기"><svg><use href="#i-close" /></svg></button>
+    <h2 id="looks-title">내 룩</h2>
+    <div id="looks-body"></div>
+  </dialog>
+
+  <dialog class="sheet glass" id="share-sheet" aria-labelledby="share-title">
+    <button type="button" class="x" data-close aria-label="닫기"><svg><use href="#i-close" /></svg></button>
+    <h2 id="share-title">룩 공유</h2>
+    <div class="share-top">
+      <div class="share-preview" id="share-preview"><img id="share-image" alt="공유할 이미지 미리보기" hidden /></div>
+      <div class="share-edit">
+        <div class="share-formats" id="share-formats" role="group" aria-label="이미지 비율">
+          <button type="button" class="btn sm" data-format="feed" aria-pressed="true">피드 4:5</button>
+          <button type="button" class="btn sm" data-format="story" aria-pressed="false">스토리 9:16</button>
+        </div>
+        <label for="share-caption">문구</label>
+        <textarea id="share-caption" rows="8"></textarea>
+      </div>
+    </div>
+    <div class="share-to">
+      <button type="button" data-network="instagram" data-needs-image disabled><svg><use href="#i-instagram" /></svg><span>Instagram</span></button>
+      <button type="button" data-network="threads" data-needs-image disabled><svg><use href="#i-threads" /></svg><span>Threads</span></button>
+      <button type="button" data-network="x" data-needs-image disabled><svg><use href="#i-x" /></svg><span>X</span></button>
+    </div>
+    <p class="share-status" id="share-status" role="status" hidden></p>
+    <div class="share-tools">
+      <button type="button" class="btn sm" id="share-save" data-needs-image disabled>이미지 저장</button>
+      <button type="button" class="btn sm" id="share-copy">문구 복사</button>
+      <button type="button" class="btn sm" id="share-more" hidden>다른 앱</button>
+    </div>
+  </dialog>
+
+  <dialog class="sheet glass" id="detail-sheet" aria-labelledby="detail-title">
+    <button type="button" class="x" data-close aria-label="닫기"><svg><use href="#i-close" /></svg></button>
+    <h2 id="detail-title">지금 입은 옷</h2>
+    <div id="detail-body"></div>
+  </dialog>
+
+  <dialog class="sheet glass" id="mobile-sheet" aria-labelledby="mobile-title">
+    <button type="button" class="x" data-close aria-label="닫기"><svg><use href="#i-close" /></svg></button>
+    <h2 id="mobile-title">휴대폰에서 바로 열기</h2>
+    <p class="trend-prompt" id="mobile-qr-prompt">아래 주소를 복사해 휴대폰 브라우저에서 열면 모바일 전용 풀스크린 아틀리에가 바로 열립니다.</p>
+    <div class="qr-card" id="qr-card" hidden>
+      <img id="mobile-qr-img" alt="Atelier Gemini 모바일 접속 QR 코드" width="220" height="220" />
+    </div>
+    <div class="qr-url-row">
+      <code id="mobile-url-text"></code>
+      <button type="button" class="btn sm solid" id="copy-mobile-url">주소 복사</button>
+    </div>
+    <p class="note">iPhone Safari 공유 버튼 → ‘홈 화면에 추가’ 또는 Android Chrome 메뉴 → ‘홈 화면에 추가’로 앱처럼 전체 화면 시연이 가능합니다.</p>
+  </dialog>
+
+  <aside class="voice glass" id="voice" aria-label="라이브 스타일리스트" hidden>
+    <header class="live-top">
+      <div class="orb" id="orb" aria-hidden="true"><i></i><b></b><svg viewBox="0 0 24 24"><path d="M12 2.6c.9 5.6 3.8 8.5 9.4 9.4-5.6.9-8.5 3.8-9.4 9.4-.9-5.6-3.8-8.5-9.4-9.4 5.6-.9 8.5-3.8 9.4-9.4Z" /></svg></div>
+      <div class="live-who">
+        <strong>스타일리스트</strong>
+        <p class="voice-state" id="voice-state" role="status"></p>
+      </div>
+      <button type="button" class="x" id="voice-close" aria-label="대화 끝내기"><svg><use href="#i-close" /></svg></button>
+    </header>
+    <div class="live-head">
+      <button type="button" class="btn sm" id="live-cam-btn" aria-pressed="false">
+        <svg><use href="#i-camera" /></svg><span>카메라</span>
+      </button>
+      <button type="button" class="btn sm" id="live-mic-btn" aria-pressed="false">
+        <svg id="live-mic-icon"><use href="#i-mic-off" /></svg><span id="live-mic-label">마이크 꺼짐</span>
+      </button>
+    </div>
+    <div class="mic-banner" id="mic-banner" hidden>
+      <span id="mic-banner-text">마이크가 꺼져 있습니다. 글로도 바로 대화할 수 있습니다.</span>
+      <div class="mic-banner-actions">
+        <button type="button" class="btn sm solid" id="mic-enable-btn">마이크 켜기</button>
+        <a class="btn sm" id="mic-grant-tab" href="/?grant_mic=1" target="_blank" rel="noopener noreferrer" hidden>권한 허용 탭 열기</a>
+      </div>
+    </div>
+    <div class="live-cam-wrap" id="live-cam-wrap" hidden>
+      <video id="live-cam-video" autoplay playsinline muted></video>
+    </div>
+    <div class="lines" id="lines"></div>
+    <div class="asks" id="asks"></div>
+    <form class="field" id="voice-form">
+      <input id="voice-input" autocomplete="off" placeholder="예: 모자 벗겨줘" aria-label="글로 물어보기" />
+      <button type="submit" class="send" aria-label="보내기"><svg><use href="#i-up" /></svg></button>
+    </form>
+  </aside>
+</body>
+</html>
