@@ -6,9 +6,9 @@
 
 Google Cloud 기반 2K 멀티 레이어 AI 가상 피팅 및 실시간 음성·카메라 스타일리스트
 
-Gemini Live 1 · Nano Banana 3 · Gemini 4 Hydrogen · Gemini Helium · Gemini Embedding 2 · Cloud Run
+Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · Gemini Helium · Gemini Embedding 2 · Cloud Run
 
-[![Version](https://img.shields.io/badge/version-v13.1.1-18181B?style=flat-square)](backend/main.py)
+[![Version](https://img.shields.io/badge/version-v14.0.0-18181B?style=flat-square)](backend/main.py)
 [![License](https://img.shields.io/badge/license-Apache%202.0-18181B?style=flat-square)](LICENSE)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13-18181B?style=flat-square&logo=python&logoColor=white)](#8-빠른-시작-로컬-실행)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-18181B?style=flat-square&logo=fastapi&logoColor=white)](#6-api-및-websocket-레퍼런스)
@@ -175,7 +175,7 @@ flowchart LR
     end
 
     subgraph CloudRun["Google Cloud Run (FastAPI / Uvicorn · Python 3.13)"]
-        MW["보안 헤더 / CSP<br/>IP Rate Limit (300/10m)"]
+        MW["보안 헤더 / CSP<br/>IP Rate Limit (1200/10m)"]
         REST["REST API<br/>/api/* · /extension.zip"]
         WSB["Live WebSocket Bridge<br/>/ws/live · 세션 재개 · 60s 유예"]
         AI["fashion_ai.py<br/>피팅 · QA 게이트 · 트렌드 · 사이즈"]
@@ -408,7 +408,7 @@ flowchart TD
 | `Permissions-Policy` | `camera=(self), microphone=(self), geolocation=()` |
 | `Cache-Control` | `/api/*`: `no-store`, `/`·`/js/*`·`/css/*`: `no-cache`, 정적 자산: `public, max-age=86400` |
 | Swagger/OpenAPI | `docs_url=None`, `redoc_url=None`, `openapi_url=None` |
-| Rate Limit | IP당 10분(`600s`) 300회, 동시 WebSocket 연결 IP당 최대 12개 (`MAX_WS_PER_IP`) |
+| Rate Limit | IP당 10분(`600s`) 1,200회, 동시 WebSocket 연결 IP당 최대 12개 (`MAX_WS_PER_IP`) |
 | WebSocket Origin | `Origin` 헤더가 있으면 `http`/`https` 및 `Host` 헤더와 동일해야 허용 (불일치 시 `1008`) |
 | 이미지 업로드 검증 | 업로드 최대 14 MB, base64 디코드 최대 7 MB, `Image.MAX_IMAGE_PIXELS = 40_000_000`, 허용 포맷 외 거부, EXIF 회전 적용 후 재인코딩으로 메타데이터 제거 |
 
@@ -437,15 +437,16 @@ flowchart TD
 | 메서드 | 경로 | Rate Limit | 설명 |
 |---|---|---:|---|
 | `GET` | `/` | - | 메인 SPA HTML (`frontend/index.html`) |
-| `GET` | `/api/health` | - | 서비스 버전(`13.1.1`), 활성 모델, 기능 플래그 반환 |
+| `GET` | `/api/health` | - | 서비스 버전(`14.0.0`), 활성 모델(`image`, `motion`, `text`, `live`), 기능 플래그 반환 |
 | `GET` | `/api/weather` | 적용 | 서울 강남 실시간 날씨 및 스타일링 팁 (Open-Meteo, 15분 캐시) |
-| `GET` | `/api/catalog` | - | 샘플 모델 5종(`box` 및 기본 캐릭터 `spin` 포함), 의류 39종, `extension_origin`, `public_app_url`, `has_mobile_qr` |
+| `GET` | `/api/catalog` | - | 샘플 모델 6종(`model_host`·`model_muse` 포함), 의류 39종, 사전 렌더링 3벌 추천 코디 `presets` 6종, `motion`, `extension_origin`, `public_app_url`, `has_mobile_qr` |
 | `POST` | `/api/person` | 적용 | 원본 사진 분석 및 투명 누끼 생성 (`multipart/form-data`) |
 | `POST` | `/api/avatar/create` | 적용 | 전신 마네킹(`mannequin`) 또는 원본(`original`) 생성 (정면/좌/우, 키·몸무게) |
 | `POST` | `/api/import/detect` | 적용 | 이미지 파일 또는 URL에서 착용 아이템 탐지(최대 4개) + 메타데이터 보강 (차단 URL은 검색 폴백) |
 | `POST` | `/api/import/extract` | 적용 | 크롭 이미지를 고스트 마네킹 상품 컷 및 투명 썸네일로 정제 |
 | `POST` | `/api/import/search` | 적용 | 키워드 기반 실시간 웹 상품 검색 + 공식몰 검증 + 팩샷/누끼 생성 |
 | `POST` | `/api/tryon` | 적용 | 2K 멀티 레이어 피팅 + Fail-Closed Visual QA 게이트 |
+| `POST` | `/api/motion` | 적용 | `Gemini Omni 1.2 Flash` 기반 5종 모션(`idle`, `turn`, `walk`, `glance`, `side`) MP4 + 크로마키 메타데이터(`X-Motion`), `cached_only` 조회 및 GCS 캐시(`MOTION_CACHE_BUCKET`) 지원 |
 | `POST` | `/api/hologram/angle` | 적용 | 360° 회전(`45`..`315`) 또는 포즈(`pose_walk`, `pose_side`, `pose_back_glance`) 2K 생성 + QA 게이트 |
 | `POST` | `/api/size-recommend` | 적용 | 전체 착장 요약 및 아이템별 1:1 사이즈 추천 |
 | `GET` | `/api/trends?q=` | 적용 | 트렌드 검색 (1시간 LRU 캐시, 최대 16건) |

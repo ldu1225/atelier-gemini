@@ -6,9 +6,9 @@
 
 2K Multi-Layer AI Virtual Try-On & Real-Time Voice/Camera Stylist on Google Cloud
 
-Gemini Live 1 · Nano Banana 3 · Gemini 4 Hydrogen · Gemini Helium · Gemini Embedding 2 · Cloud Run
+Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · Gemini Helium · Gemini Embedding 2 · Cloud Run
 
-[![Version](https://img.shields.io/badge/version-v13.1.1-18181B?style=flat-square)](backend/main.py)
+[![Version](https://img.shields.io/badge/version-v14.0.0-18181B?style=flat-square)](backend/main.py)
 [![License](https://img.shields.io/badge/license-Apache%202.0-18181B?style=flat-square)](LICENSE)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13-18181B?style=flat-square&logo=python&logoColor=white)](#8-quick-start-local-development)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-18181B?style=flat-square&logo=fastapi&logoColor=white)](#6-api--websocket-reference)
@@ -175,7 +175,7 @@ flowchart LR
     end
 
     subgraph CloudRun["Google Cloud Run (FastAPI / Uvicorn · Python 3.13)"]
-        MW["Security Headers / CSP<br/>IP Rate Limit (300/10m)"]
+        MW["Security Headers / CSP<br/>IP Rate Limit (1200/10m)"]
         REST["REST API<br/>/api/* · /extension.zip"]
         WSB["Live WebSocket Bridge<br/>/ws/live · Resumption · 60s Grace"]
         AI["fashion_ai.py<br/>Try-On · QA Gate · Trends · Sizing"]
@@ -378,7 +378,7 @@ Defined in `backend/config.py`:
 ## 5. Security, Privacy & Secret Hygiene
 
 - **Strict CSP & security headers**: `default-src 'self'`, `script-src 'self'`, `style-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `nosniff`, `Permissions-Policy: camera=(self), microphone=(self), geolocation=()`. `frame-ancestors` allows only `chrome-extension://<EXTENSION_ID>` when a valid 32-char ID (`[a-p]{32}`) is configured, and `'none'` otherwise.
-- **Rate limiting & WebSocket hardening**: 300 requests per 600 s per IP, max 12 concurrent WebSockets per IP (`MAX_WS_PER_IP`), and strict same-origin checks on `/ws/live` (closing with `1008` on mismatch). OpenAPI/Swagger endpoints are disabled.
+- **Rate limiting & WebSocket hardening**: 1,200 requests per 600 s per IP, max 12 concurrent WebSockets per IP (`MAX_WS_PER_IP`), and strict same-origin checks on `/ws/live` (closing with `1008` on mismatch). OpenAPI/Swagger endpoints are disabled.
 - **Image validation**: 14 MB upload cap, 7 MB decoded base64 cap, `Image.MAX_IMAGE_PIXELS = 40_000_000`, format allowlist, EXIF auto-orient, and re-encoding to strip metadata.
 - **Prompt-injection boundaries**: Untrusted queries, titles, URLs, appearance fields, and QA defect feedback are serialized as JSON data blocks. `PUBLIC_APP_URL` is validated via `_safe_public_origin()` and escaped with `json.dumps()` before injection into `/extension.zip`.
 - **Browser-only personal data**: Photos, `face_refs`, profiles, custom closet items, and saved looks stay strictly in IndexedDB (`atelier` / `kv`). Social share images are generated on client-side Canvas without server upload.
@@ -393,15 +393,16 @@ Defined in `backend/config.py`:
 | Method | Path | Rate Limited | Description |
 |---|---|---:|---|
 | `GET` | `/` | No | Main SPA (`frontend/index.html`) |
-| `GET` | `/api/health` | No | Version (`13.1.1`), active models, and feature flags |
+| `GET` | `/api/health` | No | Version (`14.0.0`), active models (`image`, `motion`, `text`, `live`), and feature flags |
 | `GET` | `/api/weather` | Yes | Live Seoul Gangnam weather and styling tip (Open-Meteo, 15 m cache) |
-| `GET` | `/api/catalog` | No | 5 sample models (with `box` and host `spin`), 39 garments, `extension_origin`, `public_app_url`, `has_mobile_qr` |
+| `GET` | `/api/catalog` | No | 6 sample models (including `model_host` and `model_muse`), 39 garments, 6 pre-rendered 3-piece outfit `presets`, `motion`, `extension_origin`, `public_app_url`, `has_mobile_qr` |
 | `POST` | `/api/person` | Yes | Analyze uploaded photo and return transparent cutout |
 | `POST` | `/api/avatar/create` | Yes | Generate full-body `mannequin` or `original` avatar (front + optional left/right, height/weight) |
 | `POST` | `/api/import/detect` | Yes | Detect up to 4 wearable items from image or URL + enrich metadata (search fallback for blocked URLs) |
 | `POST` | `/api/import/extract` | Yes | Convert crop into ghost-mannequin packshot and transparent thumbnail |
 | `POST` | `/api/import/search` | Yes | Search live web for a product, verify retailer, and return packshot + cutout |
 | `POST` | `/api/tryon` | Yes | 2K multi-layer try-on gated by Gemini Helium Visual QA |
+| `POST` | `/api/motion` | Yes | 5-motion (`idle`, `turn`, `walk`, `glance`, `side`) MP4 + chroma-key metadata (`X-Motion`) via `Gemini Omni 1.2 Flash`, supporting `cached_only` and GCS cache (`MOTION_CACHE_BUCKET`) |
 | `POST` | `/api/hologram/angle` | Yes | 2K rotated angle (`45`–`315`) or pose (`pose_walk`, `pose_side`, `pose_back_glance`) with QA gate |
 | `POST` | `/api/size-recommend` | Yes | Overall and per-item AI size recommendation |
 | `GET` | `/api/trends?q=` | Yes | Trend lookup (1 h LRU cache, max 16 entries) |
