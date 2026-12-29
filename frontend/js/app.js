@@ -282,7 +282,12 @@
 
   const wardrobe = () => [...state.mine, ...state.samples].filter((g) => !state.hiddenIds.has(g.id));
   // The starter closet follows the person on stage; anything the customer added always shows.
-  const suits = (g) => g.mine || !g.for || !state.person || g.for === (state.profile.gender || (effectiveAppearance() || {}).gender_presentation || g.for);
+  const suits = (g) => {
+    if (g.mine || !g.for || !state.person) return true;
+    const appGender = (effectiveAppearance() || {}).gender_presentation;
+    const who = state.person.id ? (appGender || state.profile.gender) : (state.profile.gender || appGender);
+    return !who || g.for === who;
+  };
   const visible = () =>
     wardrobe().filter(suits).filter((g) =>
       state.cat === "all"
@@ -354,7 +359,8 @@
 
   function effectiveAppearance() {
     const base = { ...((state.person && state.person.appearance) || {}) };
-    if (state.profile.gender === "여성" || state.profile.gender === "남성") {
+    const isCustom = !state.person || !state.person.id;
+    if ((isCustom || !base.gender_presentation) && (state.profile.gender === "여성" || state.profile.gender === "남성")) {
       base.gender_presentation = state.profile.gender;
     }
     return base;
@@ -577,7 +583,7 @@
     // Constant space for the outfit dock so the shoes always stay visible and the avatar never jumps.
     // Only a half-body photo may run behind the dock; shoes near the edge of a full-length render never do.
     const half = cut && state.person && state.person.full_body === false;
-    const reserve = half ? 0 : mobile ? 6 : 134;
+    const reserve = half ? 0 : mobile ? 44 : 176;
     const h = area.clientHeight - reserve;
     if (!w || h <= 0) return;
     const height = Math.min(h / (y1 - y0), w / ((x1 - x0) * ratio));
@@ -627,7 +633,14 @@
     if (!mountedImgs.size) return;
 
     let activeImg = null;
-    if (!state.userDragged && state.look && !state.comparing) {
+    const moving = Boolean(live && live.player.ready && live.view === frontView());
+    $("person").classList.toggle("moving", moving);
+    if (moving) {
+      activeImg = live.player.canvas;
+      const scrubbed = state.userDragged && live.player.scrub(state.yaw);
+      const lean = state.userDragged && !scrubbed ? Math.sin((state.yaw * Math.PI) / 180) * 12 : 0;
+      rig.style.setProperty("--tilt", `${lean.toFixed(1)}deg`);
+    } else if (!state.userDragged && state.look && !state.comparing) {
       const sequence = ["0", ...MOTION_KEYS.filter((k) => mountedImgs.has(k))];
       const activeKey = sequence[state.motionIdx % sequence.length] || "0";
       rig.style.setProperty("--tilt", "0deg");
@@ -713,6 +726,161 @@
     return null;
   }
 
+  /* ---------- living avatar: the still hands over to filmed clips of the same outfit ---------- */
+
+  const Motion = window.AtelierMotion;
+  let motionOn = false;
+  let live = null; // { view, player, rec }
+  const timings = (window.atelierTimings = []); // one record per outfit change, in seconds since the click
+  const since = (rec) => Math.round(performance.now() - rec.t0) / 1000;
+
+  let noteTimer = 0;
+  function note(text) {
+    const node = $("stage-note");
+    clearInterval(noteTimer);
+    node.hidden = !text;
+    if (!text) return;
+    const from = performance.now();
+    const tick = () => { node.textContent = `${text} ${Math.floor((performance.now() - from) / 1000)}초`; };
+    tick();
+    noteTimer = setInterval(tick, 1000);
+  }
+
+  function syncPoseBar(current, readySet, pendingSet) {
+    const bar = $("pose-bar");
+    if (!bar) return;
+    const show = Boolean(motionOn && live && live.player.usable && !state.busy);
+    bar.hidden = !show;
+    if (!show) return;
+    const full = !state.person || state.person.full_body !== false;
+    for (const btn of bar.querySelectorAll("button[data-pose]")) {
+      const k = btn.dataset.pose;
+      btn.hidden = !full && k !== "idle" && k !== "side";
+      btn.setAttribute("aria-pressed", String(current === k));
+      btn.classList.toggle("wait", !readySet.has(k));
+      btn.classList.toggle("filming", pendingSet.has(k));
+    }
+  }
+
+  function dropLive() {
+    const old = live;
+    live = null;
+    if (old) old.player.destroy();
+    syncPoseBar("", new Set(), new Set());
+  }
+
+  function startMotion(view, rec) {
+    if (!motionOn || view !== frontView() || (live && live.view === view)) return;
+    dropLive();
+    const entry = { view, rec, player: null, key: "", body: null };
+    entry.player = new Motion.Player(
+      (player) => {
+        if (live !== entry) return;
+        if (rec) rec.moving ??= since(rec);
+        frameNode(player.canvas, Number(player.canvas.dataset.ratio), JSON.parse(player.canvas.dataset.box));
+        if (state.busy) {
+          $("holo-rig").querySelectorAll(".sweep").forEach((n) => n.remove());
+          player.shine(true);
+        } else note("");
+        paintSeamlessFrame();
+        player.emitState();
+      },
+      (cur, readySet, pendingSet) => { if (live === entry) syncPoseBar(cur, readySet, pendingSet); },
+      view === state.person ? "idle" : "turn"
+    );
+    if (!entry.player.usable) return;
+    live = entry;
+    $("holo-rig").append(entry.player.canvas);
+    const isBase = view === state.person;
+    const worn = isBase ? [] : state.worn.filter((g) => g.visible !== false);
+    const isPrivate = Boolean((!state.person.id) || worn.some((g) => g.mine));
+    const body = {
+      ...(isBase && view.id ? { person_id: view.id } : { cutout: view.cutout, box: view.box }),
+      full_body: state.person.full_body !== false,
+      has_outer: worn.some((g) => g.category === "outer"),
+      fresh: Boolean((rec && rec.source === "new") || (isBase && view._fresh)),
+      isPrivate,
+      required_items: worn.map((g) => ({ name: `${g.brand ? g.brand + " " : ""}${g.name}`.slice(0, 60), category: g.category, slot: garmentSlot(g) })),
+    };
+    if (isBase && view._fresh) delete view._fresh;
+    const key = isBase ? `base:${state.person.key}` : `look:${outfitKey(state.person, state.worn)}`;
+    entry.key = key;
+    entry.body = body;
+    const wanted = (filming) => live === entry && !(filming && state.busy);
+    const onClip = (kind, clip) => {
+      if (rec) rec[kind] ??= since(rec);
+      entry.player.add(kind, clip);
+    };
+    const onPending = (kind, on) => {
+      if (live !== entry) return;
+      entry.player.setPending(kind, on);
+      if (!on && entry.player.ready && !state.busy && entry.player.pending.size === 0) note("");
+    };
+    entry.ensurePose = (kind) => Motion.requestPose(key, body, kind, wanted, onClip, onPending);
+    const onFilming = () => { if (live === entry && !state.busy && !entry.player.ready) note("움직임 만드는 중"); };
+    Motion.ensure(key, body, wanted, onClip, onPending, onFilming)
+      .catch(() => {})
+      .finally(() => {
+        if (live !== entry || state.busy) return;
+        note("");
+        if (!entry.player.has("idle") && !entry.player.has("turn") && !entry.player.ready) {
+          setTimeout(() => { if (live === entry && !entry.player.ready) ensureHologramFrames("", true, true); }, 1500);
+        }
+      });
+  }
+
+  /* The new outfit is revealed from head to toe while the old one is hidden along the same line: never two at once. */
+  const WIPE = { duration: 460, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "both" };
+  async function wipe(leaving, arriving) {
+    if (!leaving || Motion.reduced.matches || !leaving.isConnected) return;
+    leaving.classList.remove("fig", "on");
+    leaving.classList.add("leaving");
+    const out = leaving.animate([{ clipPath: "inset(0 -20% 0 -20%)" }, { clipPath: "inset(100% -20% 0 -20%)" }], WIPE);
+    const into = arriving.animate([{ clipPath: "inset(0 -20% 100% -20%)" }, { clipPath: "inset(0 -20% -5% -20%)" }], WIPE);
+    await Promise.all([out.finished, into.finished]).catch(() => {});
+    into.cancel();
+  }
+
+  /* The chosen garment travels from where it was tapped to the avatar. */
+  let press = null;
+  addEventListener("pointerdown", (e) => { press = { x: e.clientX, y: e.clientY, at: performance.now() }; }, { capture: true, passive: true });
+  function flyIn(g) {
+    if (!g || !press || performance.now() - press.at > 1500 || Motion.reduced.matches) return;
+    const src = g.cutout || g.image;
+    const area = $("person").getBoundingClientRect();
+    if (!src || !area.width) return;
+    const img = el("img", { class: "fly", src, alt: "", "aria-hidden": "true" });
+    document.body.append(img);
+    const size = 120;
+    const low = { bottom: 0.55, shoes: 0.85, legwear: 0.8 }[g.category] || 0.32;
+    const to = `translate(${area.left + area.width / 2 - size / 2}px, ${area.top + area.height * low - size / 2}px)`;
+    img
+      .animate(
+        [
+          { transform: `translate(${press.x - size / 2}px, ${press.y - size / 2}px) scale(0.7)`, opacity: 0 },
+          { transform: `translate(${press.x - size / 2}px, ${press.y - size / 2 - 24}px) scale(1)`, opacity: 1, offset: 0.2 },
+          { transform: `${to} scale(1.15)`, opacity: 0.95, offset: 0.85 },
+          { transform: `${to} scale(0.9)`, opacity: 0 },
+        ],
+        { duration: 720, easing: "cubic-bezier(0.3, 0, 0.2, 1)" }
+      )
+      .finished.catch(() => {})
+      .finally(() => img.remove());
+  }
+
+  let resumeTimer = 0;
+  function resumeSoon() {
+    clearTimeout(resumeTimer);
+    if (!live || !live.player.ready) return;
+    resumeTimer = setTimeout(() => {
+      if (!live || $("person").classList.contains("dragging")) return;
+      state.userDragged = false;
+      state.yaw = 0;
+      live.player.release();
+      paintSeamlessFrame();
+    }, 900);
+  }
+
   let motionTimer = null;
   function restartMotionLoop() {
     if (motionTimer) clearInterval(motionTimer);
@@ -725,9 +893,15 @@
     }, 3800);
   }
 
-  async function renderPerson(resetOrbit = false) {
+  async function renderPerson(resetOrbit = false, rec = null) {
     const view = frontView();
     if (!view) return;
+    if (motionOn && live && live.view === view && live.player.ready) {
+      if (resetOrbit) Object.assign(state, { yaw: 0, userDragged: false });
+      layoutPerson();
+      paintSeamlessFrame();
+      return;
+    }
     const gen = ++renderGen;
     if (resetOrbit) {
       stopInertia();
@@ -745,6 +919,21 @@
       return;
     }
     // Immediately remove previous look's nodes BEFORE painting or mounting extra angles (ZERO double exposure!)
+    if (motionOn) {
+      const old = live;
+      live = null;
+      const leaving = oldNodes.find((n) => n.classList.contains("on"));
+      oldNodes.forEach((n) => n !== leaving && n.remove());
+      paintSeamlessFrame();
+      if (leaving) leaving.style.opacity = "1";
+      if (rec) rec.still ??= since(rec);
+      wipe(leaving, frontImg).finally(() => {
+        if (leaving) leaving.remove();
+        if (old) old.player.destroy();
+        if (gen === renderGen) startMotion(view, rec);
+      });
+      return;
+    }
     oldNodes.forEach((n) => n.remove());
     if (!state.look && state.person.spin) mountSpin(state.person, gen);
     paintSeamlessFrame();
@@ -765,6 +954,10 @@
   function setSweep(on) {
     const rig = $("holo-rig");
     rig.querySelectorAll(".sweep").forEach((n) => n.remove());
+    if (live && live.player.ready) {
+      live.player.shine(on);
+      return;
+    }
     if (!on) return;
     const view = frontView();
     const fig = mountedImgs.get("0") || rig.querySelector(".fig");
@@ -786,7 +979,8 @@
     }
   }
 
-  async function ensureHologramFrames(priorityKey = "", includeMotions = true) {
+  async function ensureHologramFrames(priorityKey = "", includeMotions = true, fallback = false) {
+    if (motionOn && !fallback) return; // the filmed turn replaces separately drawn angles
     const base = frontView();
     if (!base) return;
     if (!state.look && state.person.spin) return; // already filmed
@@ -947,6 +1141,7 @@
     function runInertia() {
       if (Math.abs(vel) < 0.08) {
         stopInertia();
+        resumeSoon();
         return;
       }
       state.yaw = (((state.yaw + vel) % 360) + 360) % 360;
@@ -995,7 +1190,7 @@
         if (Math.abs(vel) > 0.35) {
           area.classList.add("coasting");
           inertiaRaf = requestAnimationFrame(runInertia);
-        }
+        } else resumeSoon();
         const snapped = String((Math.round(state.yaw / 45) * 45) % 360);
         ensureHologramFrames(snapped, Boolean(state.look));
       }
@@ -1007,8 +1202,24 @@
       state.yaw = 0;
       state.userDragged = false;
       state.motionIdx = 0;
-      paintSeamlessFrame();
+      if (!(live && live.player.turnNow())) paintSeamlessFrame();
     });
+    document.addEventListener("visibilitychange", () => live && live.player.pause(document.hidden));
+    const bar = $("pose-bar");
+    if (bar) {
+      bar.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-pose]");
+        if (!btn || !live || state.busy) return;
+        const k = btn.dataset.pose;
+        state.userDragged = false;
+        state.yaw = 0;
+        stopInertia();
+        if (!live.player.playPose(k) && live.ensurePose) {
+          live.ensurePose(k);
+          note(`${btn.textContent} 만드는 중`);
+        }
+      });
+    }
   }
 
   /* ---------- layered trying-on + per-item live size recommendation ---------- */
@@ -1182,7 +1393,8 @@
     if (!$("detail-sheet").open) $("detail-sheet").showModal();
   }
 
-  function requestTryOn(base, active, signal) {
+  const visit = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+  function requestTryOn(base, active, signal, turn = 0) {
     const layers = active.map((g) => {
       const slot = garmentSlot(g);
       const common = {
@@ -1209,20 +1421,25 @@
         appearance: effectiveAppearance(),
         layers,
         allow_existing_outer: allowExistingOuter,
+        ...(turn && motionOn ? { film: true, visit, turn, full_body: base.full_body !== false } : {}),
       },
       signal
     );
   }
 
   // A render takes ~15 s, so while the customer talks we draw the likely "take that off" results ahead of time.
+  const REMOVALS_AHEAD = 3;
   const speculative = new Map(); // outfitKey -> promise; dress() joins one already under way
   let speculativeAbort = null;
-  function prepareRemovals(base, outfit) {
-    if (!stylist) return;
+  async function prepareRemovals(base, outfit) {
     const ctrl = new AbortController();
     speculativeAbort = ctrl;
-    const likely = ["headwear", "eyewear", "outer"];
-    for (const g of outfit.filter((w) => w.visible !== false && likely.includes(garmentSlot(w))).slice(0, 3)) {
+    // Outer layers and accessories come off most often, and nothing is worth drawing for an outfit already left behind.
+    const rank = (w) => (["outer", "headwear", "eyewear", "neckwear"].includes(garmentSlot(w)) ? 0 : 1);
+    const now = outfitKey(base, outfit);
+    await new Promise((r) => setTimeout(r, 1200));
+    if (state.busy || state.person !== base || outfitKey(base, state.worn) !== now) return;
+    for (const g of outfit.filter((w) => w.visible !== false).sort((a, b) => rank(a) - rank(b)).slice(0, REMOVALS_AHEAD)) {
       const rest = outfit.filter((w) => w.id !== g.id);
       const active = rest.filter((w) => w.visible !== false);
       const key = outfitKey(base, rest);
@@ -1256,6 +1473,8 @@
         ? state.lastShown
         : { base, worn: state.worn, look: state.look, sizeRec: state.sizeRec };
     state.lastShown = before;
+    const rec = { t0: performance.now(), action: added ? "wear" : outfit.length < state.worn.length ? "take_off" : "change", items: outfit.map((g) => g.id) };
+    timings.push(rec);
     state.worn = outfit;
     state.comparing = false;
     syncLiveContext();
@@ -1265,20 +1484,25 @@
       state.sizeJob++;
       Object.assign(state, { look: null, busy: false, sizeRec: null });
       setSweep(false);
+      note("");
       clearChatProgress();
       refresh();
-      renderPerson(true);
+      rec.source = "ready";
+      renderPerson(true, rec);
       syncLiveContext();
       return;
     }
 
+    flyIn(added);
     fetchLiveSizeRec(active);
 
     const key = outfitKey(base, outfit);
     if (speculativeAbort && !speculative.has(key)) speculativeAbort.abort();
     if (rendered.has(key)) {
       Object.assign(state, { look: rendered.get(key), busy: false });
-      await renderPerson(true);
+      rec.source = "ready";
+      note("");
+      await renderPerson(true, rec);
       setSweep(false);
       clearChatProgress();
       refresh();
@@ -1292,10 +1516,17 @@
     state.busy = true;
     refresh(added);
     setSweep(true);
+    note("입혀보는 중");
     const ctrl = new AbortController();
     tryonAbort = ctrl;
     try {
-      const result = await (speculative.get(key) || requestTryOn(base, active, ctrl.signal));
+      // Quick successive taps end up as one render of the final outfit.
+      if (!speculative.has(key)) await new Promise((r) => setTimeout(r, 250));
+      if (job !== state.job) return;
+      rec.source = speculative.has(key) ? "ahead" : "new";
+      const result = await (speculative.get(key) || requestTryOn(base, active, ctrl.signal, job));
+      if (result.cached) rec.source = "kept";
+      rec.attempts = result.attempts;
       if (job !== state.job || ctrl.signal.aborted) return;
       if (tryonAbort === ctrl) tryonAbort = null;
       const verified = result.verified !== false;
@@ -1303,7 +1534,8 @@
         keepRendered(key, result);
       }
       Object.assign(state, { look: result, busy: false });
-      await renderPerson(true);
+      note("");
+      await renderPerson(true, rec);
       setSweep(false);
       clearChatProgress();
       refresh();
@@ -1323,6 +1555,7 @@
     } catch (err) {
       if (tryonAbort === ctrl) tryonAbort = null;
       if (job !== state.job || ctrl.signal.aborted) return;
+      note("");
       state.sizeJob++;
       const validIds = new Set(wardrobe().map((w) => w.id));
       const safeBeforeWorn = before.worn.filter((w) => validIds.has(w.id));
@@ -1372,6 +1605,9 @@
     $("compare").textContent = state.comparing ? "입은 모습" : "원래 모습";
     $("save").hidden = !state.look || state.busy;
     $("share").hidden = !state.look || state.busy;
+    document.body.classList.toggle("empty-dock", !active.length && !state.busy);
+    if (live) live.player.emitState();
+    else syncPoseBar("", new Set(), new Set());
     renderSizeRec();
 
     $("layers").replaceChildren(
@@ -2122,8 +2358,12 @@
 
   function setPerson(p) {
     state.job++;
+    abortStaleHologram();
+    if (tryonAbort) { tryonAbort.abort(); tryonAbort = null; }
+    if (speculativeAbort) { speculativeAbort.abort(); speculativeAbort = null; }
+    note("");
     Object.assign(state, {
-      person: { ...p, key: p.id || `me-${Date.now()}` },
+      person: { ...p, key: p.id || p.key || `me-${Date.now()}` },
       worn: [],
       look: null,
       sizeRec: null,
@@ -2150,6 +2390,23 @@
         ? [el("button", { type: "button", "aria-pressed": "false", "aria-label": "이전에 만든 내 마네킹", on: { click: () => { const mine = state.prevPerson; store("person", mine); setPerson(mine); $("photo-sheet").close(); } } }, el("img", { src: state.prevPerson.photo, alt: "" }))]
         : [])
     );
+    if (!p.id && !p.key) store("person", state.person);
+    const sw = $("model-switch");
+    const defaults = state.models.filter((m) => m.id === "model_host" || m.id === "model_muse");
+    if (sw && defaults.length === 2) {
+      sw.hidden = false;
+      sw.replaceChildren(
+        ...defaults.map((m) =>
+          el("button", {
+            type: "button",
+            "aria-pressed": String(state.person.id === m.id),
+            "aria-label": m.name,
+            title: m.name,
+            on: { click: () => { if (state.person.id === m.id) return; store("person", { id: m.id }); setPerson(m); } },
+          }, el("img", { src: m.photo, alt: "" }))
+        )
+      );
+    }
     $("forget").hidden = Boolean(p.id);
   }
 
@@ -2179,9 +2436,10 @@
       if (state.profile.height_cm) form.append("height_cm", String(state.profile.height_cm));
       if (state.profile.weight_kg) form.append("weight_kg", String(state.profile.weight_kg));
       const p = await api("/api/avatar/create", { method: "POST", body: form });
+      p.key = `me-${Date.now()}`;
       store("person", p);
       const outfit = state.worn;
-      setPerson(p);
+      setPerson({ ...p, _fresh: true });
       $("photo-sheet").close();
       const appSummary = p.appearance && p.appearance.personal_color ? ` (${p.appearance.personal_color} 기억 완료)` : "";
       toast(mode === "mannequin"
@@ -2659,6 +2917,10 @@
   }
 
   function handleVoiceRotate(angle) {
+    if (angle === "spin" && live && live.player.turnNow()) {
+      state.userDragged = false;
+      return;
+    }
     state.userDragged = true;
     const deg = angle === "spin" ? 180 : Number(angle) || 0;
     state.yaw = deg;
@@ -2903,17 +3165,19 @@
     core: [["run", "Cloud Run", "앱 서버. 대화 연결을 지키고 모든 AI 호출을 안전하게 대신합니다"]],
     ai: [
       ["agents", "Gemini Live 1", "듣고 보고 말하는 스타일리스트. 말하는 도중에도 옷을 찾고 입힙니다"],
-      ["vertex", "Nano Banana 3", "내 사진에 옷을 2K로 입히고 배경을 그립니다"],
+      ["vertex", "Nano Banana 3", "내 사진에 옷을 2K 원본 화질로 입히고 배경을 그립니다"],
+      ["ai", "Gemini Omni 1.2 Flash", "입힌 사진 한 장으로 자연스러운 움직임·360° 회전·5종 포즈 영상을 생성합니다"],
       ["vertex", "Gemini 4 Hydrogen · Helium", "상품과 트렌드를 찾고, 입힌 결과에 빠진 것이 없는지 검사합니다"],
       ["ai", "Gemini Embedding 2", "패션 전문 자료실에서 질문과 뜻이 가까운 지식을 찾습니다"],
       ["vertex", "Google 검색 근거", "실제 판매 상품과 이번 시즌 소식을 확인합니다"],
     ],
     ops: [
       ["security", "Secret Manager", "키는 화면에 내려가지 않습니다"],
+      ["vertex", "Cloud Storage", "기본 모델의 사전 생성 포즈·회전 영상을 저장해 1초 안에 재생합니다"],
       ["devops", "Cloud Build · Artifact Registry", "빌드하고 새 버전을 배포합니다"],
       ["observability", "Cloud Logging", "오류와 응답 상태를 기록합니다"],
     ],
-    steps: ["\"가을 코트 찾아줘\"라고 말하면 Gemini Live가 바로 알아듣습니다", "Google 검색으로 실제 상품과 사진, 가격, 판매처를 찾습니다", "Nano Banana 3가 그 옷을 내 모습에 입힙니다", "Helium이 빠지거나 잘못된 것이 없는지 확인한 뒤에만 보여 줍니다", "전문 자료실을 근거로 왜 어울리는지 설명합니다"],
+    steps: ["\"가을 코트 찾아줘\"라고 말하면 Gemini Live가 바로 알아듣습니다", "Google 검색으로 실제 상품과 사진, 가격, 판매처를 찾습니다", "Nano Banana 3가 그 옷을 내 모습에 입힙니다", "Helium이 빠지거나 잘못된 것이 없는지 확인한 뒤에만 보여 줍니다", "Gemini Omni 1.2 Flash가 5종 포즈와 360° 회전 영상을 만들어 입체적으로 움직입니다", "전문 자료실을 근거로 왜 어울리는지 설명합니다"],
   };
   function renderTech() {
     const node = ([icon, name, text]) => el("div", { class: "node" }, el("img", { src: ICON(icon), alt: "", width: "34", height: "34" }), el("div", {}, el("strong", {}, name), el("p", {}, text)));
@@ -3113,6 +3377,7 @@
 
     $("forget").addEventListener("click", () => {
       abortStaleHologram();
+      if (Motion && Motion.clearPrivate) Motion.clearPrivate();
       store("person", { id: state.models[0].id });
       rendered.clear();
       holoCache.clear();
@@ -3216,6 +3481,7 @@
     publicAppUrl = typeof data.public_app_url === "string" ? data.public_app_url : "";
     hasMobileQr = data.has_mobile_qr === true;
     state.models = data.models;
+    motionOn = Boolean(data.motion && Motion);
     state.samples = data.garments.map(withOnePrice);
     sceneNow = (await load("scene")) || "";
     changeBackdrop("random");

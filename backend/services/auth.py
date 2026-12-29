@@ -146,3 +146,18 @@ def make_gemini_live_client() -> Optional[genai.Client]:
         api_key=key,
         http_options=types.HttpOptions(api_version="v1beta"),
     )
+
+
+_media_client: Optional[genai.Client] = None
+
+
+def make_gemini_media_client() -> Optional[genai.Client]:
+    """Shared Gemini API client for Omni video generation (long timeout; clips take 20-60 s)."""
+    global _media_client
+    key = _load_gemini_api_key()
+    if not key:
+        return None
+    with _lock:
+        if _media_client is None:
+            _media_client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=180_000))
+        return _media_client

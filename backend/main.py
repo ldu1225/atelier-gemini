@@ -18,6 +18,7 @@ import re
 import threading
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict, defaultdict, deque
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Callable
@@ -26,6 +27,7 @@ from urllib.parse import urlsplit
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.config import (
@@ -49,7 +51,7 @@ from backend.config import (
     TEXT_FAST_MODEL,
     TEXT_PRIMARY_MODEL,
 )
-from backend.services import fashion_ai, imaging, loop_watch, weather, web_fetch
+from backend.services import fashion_ai, imaging, loop_watch, motion, weather, web_fetch
 from backend.services.live_bridge import handle_live_websocket
 
 logging.basicConfig(level=logging.INFO)
@@ -86,12 +88,13 @@ _PUBLIC_ORIGIN = _safe_public_origin(PUBLIC_APP_URL)
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     threading.Thread(target=imaging.warm_up, daemon=True).start()
+    motion.cache.hydrate_async()
     watcher = asyncio.create_task(loop_watch.watch_loop())
     yield
     watcher.cancel()
 
 
-app = FastAPI(title="Atelier Gemini", version="13.1.1", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Atelier Gemini", version="14.0.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.middleware("http")
@@ -118,7 +121,7 @@ async def security_headers(request: Request, call_next):
 _hits: dict[str, deque] = defaultdict(deque)
 _ws_active: dict[str, int] = defaultdict(int)
 _hits_lock = threading.Lock()
-RATE_LIMIT, RATE_WINDOW = 300, 600
+RATE_LIMIT, RATE_WINDOW = 1200, 600
 MAX_WS_PER_IP = 12
 
 
@@ -213,6 +216,10 @@ class TryOnRequest(BaseModel):
     appearance: AppearanceProfile = Field(default_factory=AppearanceProfile)
     layers: list[Layer] = Field(min_length=1, max_length=MAX_WORN_SLOTS)
     allow_existing_outer: bool = False
+    film: bool = False  # the customer is waiting for this one: film it as soon as the picture exists
+    full_body: bool = True
+    visit: str = Field(default="", max_length=40)
+    turn: int = Field(default=0, ge=0)
 
 
 class RequiredItem(BaseModel):
@@ -267,6 +274,10 @@ def health() -> dict[str, Any]:
         "models": {
             "image": IMAGE_PRIMARY_MODEL,
             "image_resolution": "2K",
+            "motion": motion.MOTION_MODEL,
+            "motion_resolution": motion.MOTION_RESOLUTION,
+            "motion_kinds": list(motion.KINDS),
+            "motion_cache_gcs": bool(motion.MOTION_CACHE_BUCKET),
             "text": TEXT_PRIMARY_MODEL,
             "text_fast": TEXT_FAST_MODEL,
             "live": LIVE_PRIMARY_MODEL,
@@ -335,16 +346,31 @@ def catalog() -> dict[str, Any]:
     return {
         "models": [{k: v for k, v in m.items() if k not in hide} | {"box": BOXES[m["id"]]} | ({"spin": spin[m["id"]]} if m["id"] in spin else {}) for m in MODELS_CATALOG],
         "garments": [{k: v for k, v in g.items() if k not in hide} for g in GARMENTS_CATALOG],
+        "motion": True,
+        "motion_kinds": list(motion.KINDS),
         "extension_origin": f"chrome-extension://{_VALID_EXTENSION_ID}" if _VALID_EXTENSION_ID else "",
         "public_app_url": f"{_PUBLIC_ORIGIN}/" if _PUBLIC_ORIGIN else "",
         "has_mobile_qr": (ASSETS_DIR / "mobile_qr.png").is_file(),
     }
 
 
+def _film_base_async(res: dict[str, Any]) -> dict[str, Any]:
+    """Start filming a freshly created/uploaded avatar right away (memory-only, never persisted to disk/GCS)."""
+    try:
+        raw = _decode(res["cutout"])
+        box = list(res["box"])
+        full = bool(res.get("full_body", True))
+        for kind in (motion.CORE_KINDS if full else ("idle",)):
+            _film_pool.submit(_film, kind, raw, box, full, [], False, lambda: False)
+    except Exception as exc:
+        logger.warning("early base film skipped: %s", str(exc)[:120])
+    return res
+
+
 @app.post("/api/person", dependencies=[Depends(rate_limit)])
 def person(file: UploadFile = File()) -> dict[str, Any]:
     raw = _read(file)
-    return _run("person", lambda: fashion_ai.prepare_person(raw))
+    return _run("person", lambda: _film_base_async(fashion_ai.prepare_person(raw)))
 
 
 @app.post("/api/avatar/create", dependencies=[Depends(rate_limit)])
@@ -360,14 +386,14 @@ def avatar_create(
         raise HTTPException(400, "지원하지 않는 아바타 모드입니다.")
     front_raw = _read(file)
     if mode == "original":
-        return _run("person", lambda: fashion_ai.prepare_person(front_raw))
+        return _run("person", lambda: _film_base_async(fashion_ai.prepare_person(front_raw)))
     left_raw = _read(file_left) if file_left is not None else None
     right_raw = _read(file_right) if file_right is not None else None
     h_val = int(height_cm) if height_cm.isascii() and height_cm.isdigit() and 120 <= int(height_cm) <= 220 else None
     w_val = int(weight_kg) if weight_kg.isascii() and weight_kg.isdigit() and 30 <= int(weight_kg) <= 180 else None
     return _run(
         "mannequin",
-        lambda: fashion_ai.create_mannequin(front_raw, left_raw, right_raw, h_val, w_val),
+        lambda: _film_base_async(fashion_ai.create_mannequin(front_raw, left_raw, right_raw, h_val, w_val)),
     )
 
 
@@ -520,12 +546,134 @@ def tryon(req: TryOnRequest) -> dict[str, Any]:
 
     if not items:
         raise HTTPException(400, "표시할 옷을 하나 이상 선택해 주세요.")
-    return _run(
-        "tryon",
-        lambda: fashion_ai.try_on(
-            person_raw, items, face_raws, req.appearance.model_dump(), req.allow_existing_outer
-        ),
+    public = not req.person and not face_raws and all(l.id in GARMENTS_BY_ID for l in req.layers if l.visible)
+    key = motion.digest(
+        "tryon", person_raw, *face_raws, req.allow_existing_outer,
+        *[part for i in items for part in (i["raw"], i["category"], i["slot"], i["style"])],
     )
+
+    if req.film:
+        motion.visits.note(req.visit, req.turn)
+
+    def work() -> dict[str, Any]:
+        t0 = time.monotonic()
+        hit = motion.cache.get(key)
+        if hit:
+            return {**json.loads(hit[0]), "cached": True, "server_s": round(time.monotonic() - t0, 2)}
+
+        def film_early(cutout: str, box: list[float]) -> None:
+            if not req.film or not motion.visits.current(req.visit, req.turn):
+                return  # a guess drawn ahead of time, or the customer has already picked something else
+            raw = _decode(cutout)
+            wanted = [{"name": i["name"], "category": i["category"], "slot": i["slot"]} for i in items]
+            outer = any(i["category"] == "outer" for i in items)
+            for kind in motion.CORE_KINDS if req.full_body else ("idle",):
+                _film_pool.submit(_film, kind, raw, box, req.full_body, wanted, outer, lambda: public)
+
+        def render() -> dict[str, Any]:
+            result = fashion_ai.try_on(
+                person_raw, items, face_raws, req.appearance.model_dump(), req.allow_existing_outer, film_early
+            )
+            if result["verified"]:
+                motion.cache.put(key, json.dumps(result).encode(), {}, public)
+                if public:  # lets the matching clips be kept on disk as well
+                    motion.cache.put(motion.digest("public", result["cutout"]), b"1", {}, True)
+            return result
+
+        return {**motion.cache.once(key, render), "cached": False, "server_s": round(time.monotonic() - t0, 2)}
+
+    return _run("tryon", work)
+
+
+class MotionRequest(BaseModel):
+    kind: str = Field(max_length=8)
+    person_id: str = Field(default="", max_length=40)
+    cutout: str = Field(default="", max_length=MAX_IMAGE_BYTES * 2)
+    box: list[float] = Field(default_factory=list, max_length=4)
+    full_body: bool = True
+    has_outer: bool = False
+    required_items: list[RequiredItem] = Field(default_factory=list, max_length=MAX_WORN_SLOTS)
+    cached_only: bool = False
+    again: bool = False  # the previous take was not a clean full turn; film it once more
+
+
+Take = tuple[bytes, dict[str, Any]]
+
+
+def _clip_key(kind: str, raw: bytes) -> str:
+    return motion.digest("clip", motion.MOTION_RESOLUTION, kind, raw)
+
+
+def _film(kind: str, raw: bytes, box: list[float], full_body: bool, items: list[dict[str, Any]], has_outer: bool, public: Callable[[], bool], again: bool = False) -> Take:
+    """Film one clip, or join the take already under way for the same picture."""
+    key = _clip_key(kind, raw)
+
+    def work() -> Take:
+        hit = motion.cache.get(key)
+        if hit and not (again and (not hit[1].get("ok") or hit[1].get("dressed") is False)):
+            return hit
+        with Image.open(io.BytesIO(raw)) as im:
+            rgba = im.convert("RGBA")
+
+        def dressed(frame: Image.Image, angle: str) -> bool:
+            if not items:
+                return True
+            # The front still already passed strict 2K QA; on the back view check only major garments visible from behind.
+            major_slots = {"outer", "dress", "bottom"} | (set() if has_outer else {"top"})
+            check = [i for i in items if (i.get("slot") or i.get("category")) in major_slots]
+            if not check:
+                return True
+            qa = fashion_ai._verify_rendered_outfit(frame, check, has_outer, angle=angle, forbidden_slots=[])
+            passed = bool(qa["passed"] or qa["qa_error"])
+            if not passed:
+                logger.info("clip rear QA failed missing=%s issues=%s", qa.get("missing_items"), qa.get("placement_issues"))
+            return passed
+
+        clip = motion.make_clip(rgba, box, kind, not full_body, fashion_ai._ask_json, dressed)
+        take = (clip["video"], clip["meta"])
+        good_new = bool(clip["meta"]["ok"] and clip["meta"].get("dressed", True))
+        good_old = bool(hit and hit[1].get("ok") and hit[1].get("dressed", True))
+        if good_new or not good_old:
+            motion.cache.put(key, *take, public())
+            return take
+        return hit
+
+    return motion.cache.once(f"{key}:{again}", work)
+
+
+_film_pool = ThreadPoolExecutor(12, thread_name_prefix="film")
+
+
+@app.post("/api/motion", dependencies=[Depends(rate_limit)])
+def motion_clip(req: MotionRequest) -> Response:
+    if req.kind not in motion.KINDS:
+        raise HTTPException(400, "지원하지 않는 움직임입니다.")
+    if req.person_id:
+        if req.person_id not in MODELS_BY_ID:
+            raise HTTPException(400, "마네킹 정보를 찾을 수 없습니다.")
+        raw = (ASSETS_DIR / "cut" / f"{req.person_id}.webp").read_bytes()
+        box, public = BOXES[req.person_id], True
+    else:
+        raw = _decode(req.cutout)
+        box = req.box
+        public = motion.cache.get(motion.digest("public", req.cutout)) is not None
+    if len(box) != 4 or not (0 <= box[0] < box[2] <= 1.001 and 0 <= box[1] < box[3] <= 1.001):
+        raise HTTPException(400, "사진 위치 정보가 올바르지 않습니다.")
+
+    def reply(take: Take, cached: bool) -> Response:
+        meta = {**take[1], "cached": cached}
+        return Response(take[0], media_type="video/mp4", headers={"X-Motion": json.dumps(meta)})
+
+    def work() -> Response:
+        hit = motion.cache.get(_clip_key(req.kind, raw))
+        if hit and not (req.again and (not hit[1].get("ok") or hit[1].get("dressed") is False)):
+            return reply(hit, True)
+        if req.cached_only:
+            return Response(status_code=204)
+        items = [i.model_dump() for i in req.required_items]
+        return reply(_film(req.kind, raw, box, req.full_body, items, req.has_outer, lambda: public, req.again), False)
+
+    return _run(f"motion:{req.kind}", work)
 
 
 @app.post("/api/hologram/angle", dependencies=[Depends(rate_limit)])

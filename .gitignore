@@ -30,3 +30,6 @@ Thumbs.db
 ~
 *.log
 *.tmp
+
+# Local render cache
+.cache/

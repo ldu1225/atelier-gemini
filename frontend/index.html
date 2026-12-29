@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="/css/style.css" />
   <script src="/js/live.js" defer></script>
   <script src="/js/share.js" defer></script>
+  <script src="/js/motion.js" defer></script>
   <script src="/js/app.js" defer></script>
 </head>
 <body class="holo-alive">
@@ -72,6 +73,7 @@
         </button>
         <button type="button" class="tech-btn" id="open-tech-icon" aria-label="기술 구성 보기"><img src="/assets/gcp/ai.svg" alt="" width="20" height="20" /></button>
       </div>
+      <div class="model-switch glass" id="model-switch" role="group" aria-label="기본 모델 전환" hidden></div>
       <button type="button" class="btn" id="open-photo"><svg><use href="#i-person" /></svg><span>내 마네킹</span></button>
       <button type="button" class="btn solid" id="open-import"><svg><use href="#i-plus" /></svg><span>옷 가져오기</span></button>
     </header>
@@ -86,12 +88,20 @@
       </div>
 
       <div class="callouts" id="callouts"></div>
+      <nav class="pose-bar glass" id="pose-bar" aria-label="아바타 포즈" hidden>
+        <button type="button" data-pose="idle" aria-pressed="false">기본</button>
+        <button type="button" data-pose="turn" aria-pressed="false">360°</button>
+        <button type="button" data-pose="walk" aria-pressed="false">워킹</button>
+        <button type="button" data-pose="glance" aria-pressed="false">뒤돌아보기</button>
+        <button type="button" data-pose="side" aria-pressed="false">옆선</button>
+      </nav>
     </section>
   </main>
 
   <section class="card glass" id="card" aria-live="polite">
     <div class="card-top">
       <h1 id="card-title"></h1>
+      <small class="stage-note" id="stage-note" aria-hidden="true" hidden></small>
     </div>
     <div class="card-row">
       <div class="layers" id="layers"></div>

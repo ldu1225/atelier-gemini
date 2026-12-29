@@ -15,3 +15,5 @@ README.md
 README.en.md
 LICENSE
 .DS_Store
+.cache
+.cache/

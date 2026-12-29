@@ -7,6 +7,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     VERTEX_AI_LOCATION=us-central1 \
     REMBG_HOME=/app/.rembg
 
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY requirements.txt .

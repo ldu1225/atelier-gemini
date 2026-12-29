@@ -33,7 +33,7 @@ from backend.config import (
     TEXT_PRIMARY_MODEL,
     US_CENTRAL_LOCATION,
 )
-from backend.services import imaging, web_fetch
+from backend.services import imaging, web_fetch, motion
 from backend.services.auth import make_genai_client
 
 logger = logging.getLogger("atelier.ai")
@@ -215,7 +215,7 @@ def _generate_image(contents: list[Any], aspect: str, fast: bool = False, hi_res
             parts = (candidates[0].content.parts or []) if candidates and candidates[0].content else []
             for part in parts:
                 if part.inline_data and part.inline_data.data:
-                    return imaging.open_rgb(part.inline_data.data, 1800 if hi_res else 1200)
+                    return imaging.open_rgb(part.inline_data.data, 3000 if hi_res else 1200)  # full 2K, no downscaling
             last = RuntimeError("no image data")
         except Exception as exc:
             last = exc
@@ -466,18 +466,18 @@ def create_mannequin(
         "  1. A plain crisp pure-white short-sleeve crewneck cotton t-shirt (showing natural bare forearms, zero collar, zero zipper, zero turtleneck, zero outer layer).\n"
         "  2. Classic straight-leg medium-blue denim jeans.\n"
         "  3. Clean minimalist pure-white leather low-top sneakers.\n"
-        "- Standing straight facing directly forward in a relaxed neutral pose with arms naturally at sides on a pure solid light-gray seamless studio backdrop. Even soft editorial lighting, no props, no text."
+        "- Standing straight facing directly forward in a relaxed neutral pose with arms naturally at sides on a perfectly flat, uniform chroma green (#00B140) background filling the whole frame: no floor, no shadow, no green tint on the person. Even soft editorial lighting, no props, no text."
     )
     parts.append(prompt)
-    twin = _generate_image(parts, "3:4", fast=False, hi_res=True)
-    rgba, box = imaging.cut_out(twin, False)
+    twin = _generate_image(parts, "9:16", fast=False, hi_res=True)
+    rgba, box = _cut_keyed(twin, "green")
     if box[3] > 0.985:
-        again = _generate_image([*parts[:-1], f"{parts[-1]}\n{_FEET_RULE}"], "3:4", fast=False, hi_res=True)
-        cut2, box2 = imaging.cut_out(again, False)
+        again = _generate_image([*parts[:-1], f"{parts[-1]}\n{_FEET_RULE}"], "9:16", fast=False, hi_res=True)
+        cut2, box2 = _cut_keyed(again, "green")
         if box2[3] < box[3]:
             twin, rgba, box = again, cut2, box2
     return {
-        "photo": imaging.data_url(imaging.to_jpeg(twin, 94), "image/jpeg"),
+        "photo": imaging.data_url(imaging.to_jpeg(motion.on_grey(rgba), 94), "image/jpeg"),
         "cutout": imaging.data_url(imaging.to_webp(rgba, 92), "image/webp"),
         "box": box,
         "full_body": True,
@@ -1159,12 +1159,33 @@ def _add_floor(img: Image.Image) -> Image.Image:
     return out
 
 
+def _cut_keyed(img: Image.Image, key_name: str) -> tuple[Image.Image, list[float]]:
+    """Exact key-colour cut-out; falls back to the segmentation model when the backdrop was not respected."""
+    keyed = motion.key_out(img, key_name)
+    if keyed:
+        return keyed
+    logger.warning("backdrop is not %s; using the segmentation model", key_name)
+    return imaging.cut_out(img, False)
+
+
+def _cut_and_pack(
+    img: Image.Image, key_name: str, ready: Callable[[str, list[float]], None] | None
+) -> tuple[Image.Image, list[float], str]:
+    """Cut-out plus its final encoding. `ready` lets filming start while the outfit check is still running."""
+    rgba, box = _cut_keyed(img, key_name)
+    url = imaging.data_url(imaging.to_webp(rgba, 92), "image/webp")
+    if ready and box[3] <= 0.985:
+        ready(url, box)
+    return rgba, box, url
+
+
 def try_on(
     person_raw: bytes,
     items: list[dict[str, Any]],
     face_refs: list[bytes] | None = None,
     appearance: dict[str, str] | None = None,
     allow_existing_outer: bool = False,
+    on_candidate: Callable[[str, list[float]], None] | None = None,
 ) -> dict[str, Any]:
     """Flagship 2K Nano Banana 3 layered try-on with mandatory fail-closed Gemini Helium QA gate & self-healing retry!"""
     deadline = time.monotonic() + 150.0
@@ -1219,14 +1240,17 @@ def try_on(
 
     lines = []
     required_checklist = []
+    key_probe: list[Image.Image] = []
     for item in items:
         g_img = imaging.open_rgb(item["raw"], 1024)
+        key_probe.append(g_img)
         base_parts.append(_jpeg_part(g_img, 92))
         slot = item.get("slot") or (infer_accessory_slot(str(item.get("name") or ""), str(item.get("acc_slot") or "")) if item["category"] == "accessory" else item["category"])
         lines.append(_describe_layer(next_idx, item, has_inner, has_bottom))
         required_checklist.append({"name": str(item.get("name") or slot)[:48], "category": item["category"], "slot": slot})
         next_idx += 1
 
+    key_name = motion.pick_key(key_probe)
     forbidden_slots = _compute_forbidden_slots(required_checklist, has_outer, allow_existing_outer)
     forbidden_lines = [f"- STRICT NO-{s.upper()} LOCK: {_FORBIDDEN_SLOT_LOCK[s]}." for s in forbidden_slots if s != "outer"]
 
@@ -1239,14 +1263,16 @@ def try_on(
         + ("\n".join(replace_rules) + "\n" if replace_rules else "")
         + ("\n".join(forbidden_lines) + "\n" if forbidden_lines else "")
         + "- Render with razor-sharp studio lens focus, crisp natural facial features, detailed fabric weave, authentic leather/metal hardware, natural lighting, and ZERO blur or soft-focus haze.\n"
-        + "- Keep the exact person's body proportions, full-body head-to-toe framing, and pure solid light-gray studio backdrop from Image 1.\n"
+        + "- Keep the exact person's body proportions and full-body head-to-toe framing. The person faces the camera straight on, standing upright, arms relaxed at the sides (one hand may hold a listed handbag).\n"
+        + f"- BACKDROP: replace Image 1's backdrop with a perfectly flat, uniform {motion.KEY_TEXT[key_name]} colour filling the whole frame edge to edge. NO floor, NO shadow, NO gradient, and NO {key_name} tint or reflection on skin, hair or clothing.\n"
         + _FEET_RULE
         + "- NEVER omit ANY handbag, cap/hat, sunglasses, scarf, watch, or footwear listed above. NEVER duplicate any item, and NEVER place a scarf or hat in the hand (only a handbag may be held in hand).\n"
         + "- Keep ONLY the listed items plus unchanged basic garments for slots NOT listed above. DO NOT invent extra sunglasses, hats, bags, scarves, coats, trousers under skirts, or props. No text."
     )
 
     best_img: Image.Image | None = None
-    best_cut: tuple[Image.Image, list[float]] | None = None
+    t_start = time.monotonic()
+    best_cut: tuple[Image.Image, list[float], str] | None = None
     best_qa: dict[str, Any] = {"passed": False, "missing_items": ["init"], "hallucinated_items": [], "hallucinated_outer": False, "placement_issues": [], "qa_error": False}
     best_score = 999
     attempts = 0
@@ -1258,9 +1284,9 @@ def try_on(
             break
         attempts = attempt
         prompt_text = base_prompt if not retry_feedback else f"{base_prompt}\n\n{retry_feedback}"
-        candidate = _generate_image([*base_parts, prompt_text], "3:4", fast=False, hi_res=True)
+        candidate = _generate_image([*base_parts, prompt_text], "9:16", fast=False, hi_res=True)
         with ThreadPoolExecutor(1) as pool:  # cut out while the check runs; the result is only used if it wins
-            cut_job = pool.submit(imaging.cut_out, candidate, False)
+            cut_job = pool.submit(_cut_and_pack, candidate, key_name, on_candidate if attempt == 1 else None)
             qa = _verify_rendered_outfit(candidate, required_checklist, has_outer_effective, angle="0", forbidden_slots=forbidden_slots)
             cut = cut_job.result()
         if cut[1][3] > 0.985:
@@ -1297,11 +1323,13 @@ def try_on(
         )
 
     assert best_img is not None and best_cut is not None
-    rgba, box = best_cut
+    rgba, box, cutout_url = best_cut
     return {
-        "photo": imaging.data_url(imaging.to_jpeg(best_img, 94), "image/jpeg"),
-        "cutout": imaging.data_url(imaging.to_webp(rgba, 92), "image/webp"),
+        "photo": imaging.data_url(imaging.to_jpeg(motion.on_grey(rgba), 94), "image/jpeg"),
+        "cutout": cutout_url,
         "box": box,
+        "render_s": round(time.monotonic() - t_start, 1),
+        "size": list(best_img.size),
         "verified": bool(best_qa.get("passed")),
         "missing_items": list(best_qa.get("missing_items") or []),
         "hallucinated_items": list(best_qa.get("hallucinated_items") or []),

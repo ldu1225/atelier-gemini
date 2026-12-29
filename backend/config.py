@@ -25,6 +25,9 @@ IMAGE_PRIMARY_MODEL = "gemini-nano-banana-3"  # try-on, mannequin, 360 views, pr
 LIVE_PRIMARY_MODEL = "gemini-live-1"
 EMBED_MODEL = "gemini-embedding-2"            # fashion library search
 EMBED_DIM = 768
+MOTION_MODEL = "gemini-omni-1.2-flash"        # living avatar: idle loop + full turn
+MOTION_RESOLUTION = os.environ.get("MOTION_RESOLUTION", "720p").strip()  # 1080p is sharper but ~20 s slower and 1.5x the price
+MOTION_CACHE_BUCKET = os.environ.get("MOTION_CACHE_BUCKET", "").strip()
 
 MAX_IMAGE_BYTES = 7 * 1024 * 1024  # 7 MB
 ALLOWED_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
@@ -39,13 +42,21 @@ MAX_WORN_SLOTS = len(BODY_SLOTS) - 1  # 13 simultaneous distinct slots (dress mu
 EXTENSION_ID = os.environ.get("EXTENSION_ID", "").strip().lower()
 
 _MODELS = [
-    ("model_host", "기본 캐릭터", True, {
+    ("model_host", "기본 남성 모델", True, {
         "gender_presentation": "남성",
         "skin_tone": "건강한 내추럴 베이지",
         "personal_color": "뉴트럴 웜",
         "hair_style": "앞머리를 옆으로 넘긴 짧은 블랙 헤어",
         "build_summary": "어깨가 반듯한 표준 체형",
         "base_outfit": "plain white short-sleeve crewneck t-shirt tucked in, dark brown leather belt, straight medium-blue jeans, white leather sneakers (NO jacket, NO coat)",
+    }),
+    ("model_muse", "기본 여성 모델", True, {
+        "gender_presentation": "여성",
+        "skin_tone": "건강한 내추럴 웜 베이지",
+        "personal_color": "뉴트럴 웜",
+        "hair_style": "한쪽 귀 뒤로 자연스럽게 넘긴 다크 브라운 롱 스트레이트 헤어",
+        "build_summary": "균형 잡힌 슬림 체형",
+        "base_outfit": "plain white short-sleeve crewneck t-shirt tucked in, slim brown leather belt, straight medium-blue jeans, white leather sneakers (NO jacket, NO coat)",
     }),
     ("model_warm", "샘플 모델 1", True, {
         "gender_presentation": "여성",
