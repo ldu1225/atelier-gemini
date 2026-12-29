@@ -37,6 +37,12 @@ LAYER_ORDER = {"legwear": 0, "dress": 1, "bottom": 2, "top": 3, "outer": 4, "sho
 ACCESSORY_SLOTS = ("headwear", "neckwear", "eyewear", "bag", "wrist", "waist", "earrings", "other")
 BODY_SLOTS = ("top", "outer", "bottom", "dress", "legwear", "shoes", *ACCESSORY_SLOTS)
 MAX_WORN_SLOTS = len(BODY_SLOTS) - 1  # 13 simultaneous distinct slots (dress mutually excludes top+bottom)
+STYLES_BY_SLOT: dict[str, tuple[str, ...]] = {
+    "outer": ("auto", "open", "closed", "draped"),
+    "top": ("auto", "tucked", "untucked"),
+    "bag": ("auto", "left_hand", "right_hand", "left_shoulder", "right_shoulder", "crossbody"),
+}
+VALID_STYLES: frozenset[str] = frozenset(s for vals in STYLES_BY_SLOT.values() for s in vals)
 
 # Optional unpacked/published Chrome extension ID (32 lowercase a-p chars) allowed in CSP frame-ancestors.
 EXTENSION_ID = os.environ.get("EXTENSION_ID", "").strip().lower()

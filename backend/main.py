@@ -59,6 +59,7 @@ from backend.config import (
     SMTP_PASS,
     SMTP_PORT,
     SMTP_USER,
+    STYLES_BY_SLOT,
     TEXT_FAST_MODEL,
     TEXT_PRIMARY_MODEL,
 )
@@ -74,6 +75,7 @@ BOXES = json.loads((ASSETS_DIR / "cut" / "boxes.json").read_text(encoding="utf-8
 
 _VALID_EXTENSION_ID = EXTENSION_ID if re.fullmatch(r"[a-p]{32}", EXTENSION_ID) else ""
 _EXTENSION_APP_PLACEHOLDER = 'const APP = "https://YOUR_CLOUD_RUN_URL";'
+_CONCRETE_BAG_STYLES = frozenset(s for s in STYLES_BY_SLOT["bag"] if s != "auto")
 
 
 def _safe_public_origin(raw: str) -> str:
@@ -237,6 +239,12 @@ class RequiredItem(BaseModel):
     name: str = Field(default="", max_length=60)
     category: str = Field(default="", max_length=12)
     slot: str = Field(default="", max_length=20)
+    style: str = Field(default="auto", max_length=20)
+
+
+class DetectBagSideRequest(BaseModel):
+    photo: str = IMAGE_FIELD
+    angle: str = Field(default="0", max_length=24)
 
 
 class HologramAngleRequest(BaseModel):
@@ -328,6 +336,8 @@ def health() -> dict[str, Any]:
             "social_share_sheet": True,
             "live_share_look": True,
             "browse_items_list": True,
+            "adjust_wearing": True,
+            "fit_correlation": True,
             "email_configured": EMAIL_CONFIGURED,
         },
     }
@@ -532,8 +542,6 @@ def tryon(req: TryOnRequest) -> dict[str, Any]:
     for layer in sorted((l for l in req.layers if l.visible), key=lambda l: LAYER_ORDER.get(l.category, 9)):
         if layer.category not in CATEGORIES:
             raise HTTPException(400, "지원하지 않는 종류입니다.")
-        if layer.style not in fashion_ai.VALID_STYLES:
-            raise HTTPException(400, "지원하지 않는 스타일 옵션입니다.")
         if layer.acc_slot and layer.acc_slot not in ACCESSORY_SLOTS:
             raise HTTPException(400, "지원하지 않는 액세서리 부위입니다.")
         if layer.slot and layer.slot not in BODY_SLOTS:
@@ -557,6 +565,8 @@ def tryon(req: TryOnRequest) -> dict[str, Any]:
                 slot = category
         else:
             raise HTTPException(400, "옷 정보를 찾을 수 없습니다.")
+        if layer.style not in STYLES_BY_SLOT.get(slot, ("auto",)):
+            raise HTTPException(400, "지원하지 않는 스타일 옵션입니다.")
         items.append({"raw": raw, "category": category, "name": name, "slot": slot, "acc_slot": acc_slot, "style": layer.style})
 
     if not items:
@@ -572,37 +582,70 @@ def tryon(req: TryOnRequest) -> dict[str, Any]:
         *[part for i in items for part in (i["raw"], i["category"], i["slot"], i["style"])],
     )
 
-    if req.film:
-        motion.visits.note(req.visit, req.turn)
+    visit_id = req.visit.strip()
+    if req.film and visit_id:
+        motion.visits.note(visit_id, req.turn)
+
+    def _is_current() -> bool:
+        return True if not visit_id else motion.visits.current(visit_id, req.turn)
 
     def work() -> dict[str, Any]:
         t0 = time.monotonic()
         hit = motion.cache.get(key)
         if hit:
-            return {**json.loads(hit[0]), "cached": True, "server_s": round(time.monotonic() - t0, 2)}
+            cached_data = json.loads(hit[0])
+            cached_data.setdefault("bag_side", "")
+            cached_data.setdefault("resolved_styles", {})
+            return {**cached_data, "cached": True, "server_s": round(time.monotonic() - t0, 2)}
 
-        def film_early(cutout: str, box: list[float]) -> None:
-            if not req.film or not motion.visits.current(req.visit, req.turn):
+        def film_early(cutout: str, box: list[float], bag_side: str = "") -> None:
+            if not req.film or not _is_current():
                 return  # a guess drawn ahead of time, or the customer has already picked something else
             raw = _decode(cutout)
-            wanted = [{"name": i["name"], "category": i["category"], "slot": i["slot"]} for i in items]
+            wanted = [
+                {"name": i["name"], "category": i["category"], "slot": i["slot"], "style": i["style"]}
+                for i in items
+            ]
             outer = any(i["category"] == "outer" for i in items)
+            eff_bag_side = _resolve_motion_bag_side(bag_side, wanted)
             for kind in motion.CORE_KINDS if req.full_body else ("idle",):
-                _film_pool.submit(_film, kind, raw, box, req.full_body, wanted, outer, lambda: public)
+                def _run_film(k: str = kind) -> None:
+                    if not _is_current():
+                        return
+                    _film(k, raw, box, req.full_body, wanted, outer, lambda: public, bag_side=eff_bag_side)
+
+                _film_pool.submit(_run_film)
 
         def render() -> dict[str, Any]:
             result = fashion_ai.try_on(
-                person_raw, items, face_raws, req.appearance.model_dump(), req.allow_existing_outer, film_early
+                person_raw,
+                items,
+                face_raws,
+                req.appearance.model_dump(),
+                req.allow_existing_outer,
+                on_candidate=None,
+                is_current=_is_current,
             )
             if result["verified"]:
                 motion.cache.put(key, json.dumps(result).encode(), {}, public)
                 if public:  # lets the matching clips be kept on disk as well
                     motion.cache.put(motion.digest("public", result["cutout"]), b"1", {}, True)
+                box = result.get("box") or []
+                if len(box) == 4 and box[3] <= 0.985:
+                    film_early(result["cutout"], box, str(result.get("bag_side") or ""))
             return result
 
         return {**motion.cache.once(key, render), "cached": False, "server_s": round(time.monotonic() - t0, 2)}
 
     return _run("tryon", work)
+
+
+@app.post("/api/detect-bag-side", dependencies=[Depends(rate_limit)])
+def detect_bag_side(req: DetectBagSideRequest) -> dict[str, str]:
+    if req.angle != "0" and req.angle not in fashion_ai.HOLOGRAM_ANGLES and req.angle not in fashion_ai.MOTION_POSES:
+        raise HTTPException(400, "지원하지 않는 각도입니다.")
+    raw = _decode(req.photo)
+    return _run("detect_bag_side", lambda: {"bag_side": fashion_ai.detect_bag_side(raw, req.angle)})
 
 
 class MotionRequest(BaseModel):
@@ -613,6 +656,7 @@ class MotionRequest(BaseModel):
     full_body: bool = True
     has_outer: bool = False
     required_items: list[RequiredItem] = Field(default_factory=list, max_length=MAX_WORN_SLOTS)
+    bag_side: str = Field(default="", max_length=24)
     cached_only: bool = False
     again: bool = False  # the previous take was not a clean full turn; film it once more
 
@@ -620,17 +664,65 @@ class MotionRequest(BaseModel):
 Take = tuple[bytes, dict[str, Any]]
 
 
-def _clip_key(kind: str, raw: bytes) -> str:
-    return motion.digest("clip", motion.MOTION_RESOLUTION, kind, raw)
+def _normalize_bag_side(bag_side: str) -> str:
+    s = (bag_side or "").strip().lower()
+    return s if s in _CONCRETE_BAG_STYLES else ""
 
 
-def _film(kind: str, raw: bytes, box: list[float], full_body: bool, items: list[dict[str, Any]], has_outer: bool, public: Callable[[], bool], again: bool = False) -> Take:
+def _item_slot(item: dict[str, Any]) -> str:
+    slot = str(item.get("slot") or "").strip()
+    if slot:
+        return slot
+    cat = str(item.get("category") or "").strip()
+    if cat == "accessory":
+        return fashion_ai.infer_accessory_slot(str(item.get("name") or ""))
+    return cat
+
+
+def _resolve_motion_bag_side(bag_side: str, items: list[dict[str, Any]]) -> str:
+    eff = _normalize_bag_side(bag_side)
+    if eff:
+        return eff
+    for it in items:
+        if _item_slot(it) == "bag":
+            eff = _normalize_bag_side(str(it.get("style") or ""))
+            if eff:
+                return eff
+    return ""
+
+
+def _is_good_take(take: Take | None) -> bool:
+    return bool(take and take[1].get("ok") is True and take[1].get("dressed") is not False)
+
+
+def _clip_key(kind: str, raw: bytes, bag_side: str = "") -> str:
+    bs = _normalize_bag_side(bag_side)
+    if not bs:
+        return motion.digest("clip", motion.MOTION_RESOLUTION, kind, raw)
+    return motion.digest("clip", motion.MOTION_RESOLUTION, kind, raw, bs)
+
+
+def _film(
+    kind: str,
+    raw: bytes,
+    box: list[float],
+    full_body: bool,
+    items: list[dict[str, Any]],
+    has_outer: bool,
+    public: Callable[[], bool],
+    again: bool = False,
+    bag_side: str = "",
+) -> Take:
     """Film one clip, or join the take already under way for the same picture."""
-    key = _clip_key(kind, raw)
+    del again  # rejected clips are never cached, and poisoned legacy entries are treated as misses
+    eff_bag_side = _resolve_motion_bag_side(bag_side, items)
+    has_bag = bool(eff_bag_side) or any(_item_slot(it) == "bag" for it in items)
+    key = _clip_key(kind, raw, eff_bag_side)
 
     def work() -> Take:
         hit = motion.cache.get(key)
-        if hit and not (again and (not hit[1].get("ok") or hit[1].get("dressed") is False)):
+        if _is_good_take(hit):
+            assert hit is not None
             return hit
         with Image.open(io.BytesIO(raw)) as im:
             rgba = im.convert("RGBA")
@@ -638,9 +730,17 @@ def _film(kind: str, raw: bytes, box: list[float], full_body: bool, items: list[
         def dressed(frame: Image.Image, angle: str) -> bool:
             if not items:
                 return True
-            # The front still already passed strict 2K QA; on the back view check only major garments visible from behind.
-            major_slots = {"outer", "dress", "bottom"} | (set() if has_outer else {"top"})
-            check = [i for i in items if (i.get("slot") or i.get("category")) in major_slots]
+            # The front still already passed strict 2K QA; on the back view check major garments + bag (with styles).
+            major_slots = {"outer", "dress", "bottom", "bag"} | (set() if has_outer else {"top"})
+            check = []
+            for i in items:
+                slot = _item_slot(i)
+                if slot not in major_slots:
+                    continue
+                st = str(i.get("style") or "auto").strip().lower()
+                if slot == "bag" and st == "auto" and eff_bag_side:
+                    st = eff_bag_side
+                check.append({"name": i.get("name", ""), "category": i.get("category", ""), "slot": slot, "style": st})
             if not check:
                 return True
             qa = fashion_ai._verify_rendered_outfit(frame, check, has_outer, angle=angle, forbidden_slots=[])
@@ -649,16 +749,35 @@ def _film(kind: str, raw: bytes, box: list[float], full_body: bool, items: list[
                 logger.info("clip rear QA failed missing=%s issues=%s", qa.get("missing_items"), qa.get("placement_issues"))
             return passed
 
-        clip = motion.make_clip(rgba, box, kind, not full_body, fashion_ai._ask_json, dressed)
-        take = (clip["video"], clip["meta"])
-        good_new = bool(clip["meta"]["ok"] and clip["meta"].get("dressed", True))
-        good_old = bool(hit and hit[1].get("ok") and hit[1].get("dressed", True))
-        if good_new or not good_old:
-            motion.cache.put(key, *take, public())
-            return take
-        return hit
+        max_attempts = 2 if (kind == "turn" or has_bag) else 1
+        take: Take | None = None
+        for attempt in range(max_attempts):
+            clip = motion.make_clip(
+                rgba,
+                box,
+                kind,
+                not full_body,
+                fashion_ai._ask_json,
+                dressed,
+                has_bag=has_bag,
+                bag_side=eff_bag_side,
+            )
+            take = (clip["video"], clip["meta"])
+            if _is_good_take(take):
+                motion.cache.put(key, *take, public())
+                return take
+            if attempt + 1 < max_attempts:
+                logger.warning(
+                    "clip %s attempt %d rejected (ok=%s dressed=%s); retrying once",
+                    kind,
+                    attempt + 1,
+                    clip["meta"].get("ok"),
+                    clip["meta"].get("dressed"),
+                )
+        assert take is not None
+        return take
 
-    return motion.cache.once(f"{key}:{again}", work)
+    return motion.cache.once(key, work)
 
 
 _film_pool = ThreadPoolExecutor(12, thread_name_prefix="film")
@@ -682,16 +801,30 @@ def motion_clip(req: MotionRequest) -> Response:
 
     def reply(take: Take, cached: bool) -> Response:
         meta = {**take[1], "cached": cached}
+        if not _is_good_take(take):
+            return Response(
+                status_code=204,
+                headers={
+                    "X-Motion": json.dumps(meta),
+                    "X-Motion-Status": "rejected",
+                    "Cache-Control": "no-store",
+                },
+            )
         return Response(take[0], media_type="video/mp4", headers={"X-Motion": json.dumps(meta)})
 
     def work() -> Response:
-        hit = motion.cache.get(_clip_key(req.kind, raw))
-        if hit and not (req.again and (not hit[1].get("ok") or hit[1].get("dressed") is False)):
+        items = [i.model_dump() for i in req.required_items]
+        eff_bag_side = _resolve_motion_bag_side(req.bag_side, items)
+        hit = motion.cache.get(_clip_key(req.kind, raw, eff_bag_side))
+        if _is_good_take(hit):
+            assert hit is not None
             return reply(hit, True)
         if req.cached_only:
             return Response(status_code=204)
-        items = [i.model_dump() for i in req.required_items]
-        return reply(_film(req.kind, raw, box, req.full_body, items, req.has_outer, lambda: public, req.again), False)
+        return reply(
+            _film(req.kind, raw, box, req.full_body, items, req.has_outer, lambda: public, req.again, bag_side=eff_bag_side),
+            False,
+        )
 
     return _run(f"motion:{req.kind}", work)
 

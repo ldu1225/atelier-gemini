@@ -14,13 +14,22 @@ import re
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 from google.genai import types
 
-from backend.config import ACCESSORY_SLOTS, BODY_SLOTS, CATEGORIES, EMAIL_CONFIGURED, LIVE_PRIMARY_MODEL, MAX_WORN_SLOTS
+from backend.config import (
+    ACCESSORY_SLOTS,
+    BODY_SLOTS,
+    CATEGORIES,
+    EMAIL_CONFIGURED,
+    LIVE_PRIMARY_MODEL,
+    MAX_WORN_SLOTS,
+    STYLES_BY_SLOT,
+)
 from backend.services import fashion_ai, fashion_knowledge, motion
 from backend.services.auth import make_gemini_live_client
 from backend.services.fashion_ai import clean_appearance
@@ -34,7 +43,104 @@ MAX_PAINTED = 12
 SCENES = ("terrace", "lake", "pearl", "skyline", "pink")
 SEARCH_TIMEOUT_S = 75.0
 REATTACH_GRACE_S = 60.0
+FIT_TTL_S = 180.0
+_ADJUST_SLOTS = ("bag", "outer", "top")
+_CONCRETE_BAG_STYLES = frozenset(s for s in STYLES_BY_SLOT["bag"] if s != "auto")
+_RELATIVE_STYLES = frozenset({"opposite", "opposite_hand", "opposite_shoulder"})
+_ADJUST_STYLES = (
+    "opposite",
+    "opposite_hand",
+    "opposite_shoulder",
+    "left_hand",
+    "right_hand",
+    "left_shoulder",
+    "right_shoulder",
+    "crossbody",
+    "open",
+    "closed",
+    "draped",
+    "tucked",
+    "untucked",
+)
+_ALLOWED_ADJUST_BY_SLOT: dict[str, frozenset[str]] = {
+    "bag": frozenset({"opposite", "opposite_hand", "opposite_shoulder", *_CONCRETE_BAG_STYLES}),
+    "outer": frozenset({"opposite", "open", "closed", "draped"}),
+    "top": frozenset({"opposite", "tucked", "untucked"}),
+}
+_SLOT_KO = {
+    "bag": "가방",
+    "outer": "아우터",
+    "top": "상의",
+    "bottom": "하의",
+    "dress": "원피스",
+    "shoes": "신발",
+    "headwear": "모자",
+    "neckwear": "스카프",
+    "eyewear": "아이웨어",
+    "wrist": "시계·팔찌",
+    "waist": "벨트",
+    "earrings": "귀걸이",
+    "legwear": "양말",
+}
+_STYLE_KO = {
+    "opposite": "반대쪽",
+    "opposite_hand": "반대 손",
+    "opposite_shoulder": "반대쪽 어깨",
+    "left_hand": "왼손",
+    "right_hand": "오른손",
+    "left_shoulder": "왼쪽 어깨",
+    "right_shoulder": "오른쪽 어깨",
+    "crossbody": "크로스",
+    "open": "열어 입기",
+    "closed": "잠가 입기",
+    "draped": "어깨에 걸치기",
+    "tucked": "넣어 입기",
+    "untucked": "빼 입기",
+}
 _search_pool = ThreadPoolExecutor(max_workers=24, thread_name_prefix="live-search")
+
+
+@dataclass
+class PendingFit:
+    fit_id: str
+    kind: str
+    garment_id: str = ""
+    slot: str = ""
+    target_style: str = ""
+    expires_at: float = 0.0
+    target_ids: set[str] = field(default_factory=set)
+    target_slots: set[str] = field(default_factory=set)
+    removed_target_ids: set[str] = field(default_factory=set)
+    concurrent_removed: list[str] = field(default_factory=list)
+    cancelled: bool = False
+
+
+def resolve_opposite_style(slot: str, current: str, requested: str) -> str:
+    """Resolve opposite/opposite_hand/opposite_shoulder deterministically from known current style, or '' if unknown."""
+    req = (requested or "").strip().lower()
+    if req not in _RELATIVE_STYLES:
+        return req if req in STYLES_BY_SLOT.get(slot, ()) and req != "auto" else ""
+    cur = (current or "").strip().lower()
+    if slot == "bag":
+        if cur not in _CONCRETE_BAG_STYLES:
+            return ""
+        if req == "opposite":
+            return {
+                "left_hand": "right_hand",
+                "right_hand": "left_hand",
+                "left_shoulder": "right_shoulder",
+                "right_shoulder": "left_shoulder",
+                "crossbody": "right_hand",
+            }[cur]
+        if req == "opposite_hand":
+            return "right_hand" if (cur.startswith("left_") or cur == "crossbody") else "left_hand"
+        if req == "opposite_shoulder":
+            return "right_shoulder" if (cur.startswith("left_") or cur == "crossbody") else "left_shoulder"
+    if slot == "outer" and req == "opposite":
+        return {"open": "closed", "closed": "open", "draped": "open"}.get(cur, "")
+    if slot == "top" and req == "opposite":
+        return {"tucked": "untucked", "untucked": "tucked"}.get(cur, "")
+    return ""
 
 LIVE_TOOLS = [
     types.Tool(
@@ -111,6 +217,24 @@ LIVE_TOOLS = [
                         ),
                     },
                     required=["items"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="adjust_wearing",
+                description=(
+                    "이미 착용 중인 가방·아우터·상의의 착용 방식만 바꿉니다(새 상품 검색·교체 아님). "
+                    "가방은 왼손/오른손/왼쪽 어깨/오른쪽 어깨/크로스/반대 손/반대쪽 어깨, 아우터는 열기/잠그기/어깨에 걸치기, 상의는 넣어 입기/빼 입기를 지원합니다. "
+                    "left_*/right_*는 반드시 착용자 본인의 해부학적 좌/우 기준입니다. 고객이 '반대 손으로', '반대쪽 어깨로', '반대쪽으로'라고 하면 "
+                    "화면 각도로 추측하지 말고 반드시 'opposite_hand', 'opposite_shoulder', 'opposite'를 넘기세요."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "slot": types.Schema(type=_STR, enum=list(_ADJUST_SLOTS), description="조정할 착용 부위: bag, outer, top"),
+                        "style": types.Schema(type=_STR, enum=list(_ADJUST_STYLES), description="목표 착용 스타일"),
+                        "garment_id": types.Schema(type=_STR, description="선택: currently_worn의 해당 아이템 id"),
+                    },
+                    required=["slot", "style"],
                 ),
             ),
             types.FunctionDeclaration(
@@ -254,7 +378,7 @@ LIVE_TOOLS = [
 _CLOSET_REF_RE = re.compile(r"옷장|아까|방금|조금\s*전|전에|다시\s*(?:입|씌|신|매|걸|들)|원래|가지고\s*있|저장한|closet|wardrobe", re.I)
 _TAKE_OFF_RE = re.compile(r"벗겨|벗길래|벗을래|빼\s*(?:줘|주세요|주시|줄래|버려)|제거해|없애\s*(?:줘|주)|치워|take\s*(?:it|that|this)?\s*off", re.I)
 _NOT_A_PLAIN_REMOVAL_RE = re.compile(
-    r"빼고|말고|남기고|대신|제외|벗으면|벗었|벗어도|벗기면|지\s*(?:는|도)?\s*(?:마|말|않)|안\s*(?:벗|빼)|추천|찾아|입혀|입어|신겨|씌워|매\s*줘|걸쳐|\?|don'?t",
+    r"빼고|말고|남기고|대신|제외|벗으면|벗었|벗어도|벗기면|지\s*(?:는|도)?\s*(?:마|말|않)|안\s*(?:벗|빼)|밖으로\s*빼|빼\s*입|추천|찾아|입혀|입어|신겨|씌워|매\s*줘|걸쳐|\?|don'?t",
     re.I,
 )
 _CLOTHING_SLOT_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -298,7 +422,20 @@ def refers_to_closet(text: str) -> bool:
 
 _ACCESSORY_SLOT_SET = set(ACCESSORY_SLOTS)
 _ACCESSORY_ALIASES = frozenset({"hat", "hats", "cap", "caps", "bags", "glasses", "sunglasses", "jewelry", "jewellery", "accessories", "watch", "belt", "scarf"})
-_KNOWN_TOOLS = frozenset({"search_and_try_on", "browse_items", "take_off", "wear_from_closet", "show_item_info", "rotate_avatar", "fashion_insight", "change_background", "save_look", "share_look", "email_look"})
+_KNOWN_TOOLS = frozenset({
+    "search_and_try_on",
+    "browse_items",
+    "take_off",
+    "adjust_wearing",
+    "wear_from_closet",
+    "show_item_info",
+    "rotate_avatar",
+    "fashion_insight",
+    "change_background",
+    "save_look",
+    "share_look",
+    "email_look",
+})
 _BROWSE_ONLY_RE = re.compile(
     r"(?:입히|씌우|신기|걸치|입혀\s*주|씌워\s*주|신겨\s*주)(?:지(?:는|도|만)?|진)\s*말|"
     r"입지\s*말고|쓰지\s*말고|신지\s*말고|안\s*(?:입고|입히고|씌우고|신기고)|"
@@ -310,6 +447,32 @@ _BROWSE_ONLY_RE = re.compile(
 _MULTIPLE_RE = re.compile(r"몇\s*개|여러\s*개|리스트|목록|후보|비교|골라|다양한|몇\s*가지|종류|(?:\b|[가-힣\s])(?:[2-5]|두|세|네|다섯)\s*(?:개|가지|종)", re.I)
 _FOLLOWUP_GO_RE = re.compile(r"^(?:응|어|네|예|그래|그럼|좋아|빨리|어서|일단|그냥)?[\s,.]*(?:찾아\s*(?:봐|줘|주세요|보라고)|보여\s*(?:줘|주세요|봐)|알려\s*(?:줘|주세요)|검색해\s*(?:줘|봐))[\s.!]*$", re.I)
 _EMPTY_PROMISE_RE = re.compile(r"(?:찾아\s*볼게요|찾아\s*드릴게요|확인해서\s*찾아\s*볼게요|보여\s*드릴게요|골라\s*드릴게요|정리해\s*드릴게요|알려\s*드릴게요)", re.I)
+_UNSUPPORTED_PROMISE_RE = re.compile(
+    r"(?:옮겨|바꿔|잠가|잠궈|여며|채워|올려|내려|열어|풀어|넣어|걷어|조정해|고쳐|매|메|들어|걸쳐|접어|껴|취해)\s*(?:드릴게요|드렸어요|볼게요|보겠습니다)",
+    re.I,
+)
+_PROMISE_IDIOM_EXCL_RE = re.compile(
+    r"(?:말씀|이야기|얘기|의견|생각|사연)(?:을|를|은|는|이|가|도)?\s*(?:한\s*번\s*)?(?:들어|바꿔)|"
+    r"(?:고민|궁금\w*|의문|오해|질문|문제|스트레스|내용)(?:을|를|은|는|이|가|도|점\s*)?(?:\s*점)?(?:을|를)?\s*풀어|"
+    r"(?:팁|포인트|요소|추천|내용|설명|메모|정보)(?:을|를|도)?\s*(?:(?:하나|좀|더|같이|함께)\s*)*넣어|"
+    r"(?:분위기|무드|느낌|스타일링\s*방향|톤)(?:을|를|도)?\s*바꿔|"
+    r"(?:창|화면|메뉴|페이지|링크|메일|옷장|채팅)(?:을|를|도)?\s*열어|"
+    r"(?:조금|좀)\s*더\s*들어",
+    re.I,
+)
+_POSE_WEAR_CUE_RE = re.compile(
+    r"손|팔|어깨|소매|주머니|포켓|허리|다리|발|무릎|포즈|자세|단추|지퍼|앞섬|앞섶|끈|착용|반대쪽|반대\s*손|반대\s*어깨|왼손|오른손|크로스|팔짱|윙크|점프|만세",
+    re.I,
+)
+_UNSUPPORTED_ACTION_RE = re.compile(
+    r"(?:주머니|포켓).{0,6}손|손.{0,6}(?:주머니|포켓)|소매\s*(?:걷|접|올)|팔짱|윙크|점프|앉아|만세|손\s*(?:들어|흔들|모아|잡아|뒤로|허리에)",
+    re.I,
+)
+_ADJUST_NEG_RE = re.compile(r"\?|을까|할까|어때|어떨까|괜찮을까|지\s*(?:는|도)?\s*(?:마|말|않)|안\s*(?:옮|바|잠|열|풀|넣|빼|걸|매|메|들)|don'?t", re.I)
+_HANDEDNESS_RE = re.compile(r"(?:왼|오른)\s*손잡이")
+_BAG_CARRY_VERB_RE = re.compile(r"옮겨|옮길|들어|메|매|바꿔|걸쳐|들고|넘겨|착용|쥐")
+_VIEW_TURN_RE = re.compile(r"모습|돌려|돌아|보여|각도|측면|옆|뒤")
+_OUTER_OPEN_EXCL_RE = re.compile(r"창|옷장|가게|문제|오해|스카프|목도리|벨트|끈|신발")
 _EMAIL_ADDR_RE = re.compile(r"^[^@\s<>\"';,]+@[^@\s<>\"';,]+\.[^@\s<>\"';,]{2,}$")
 _EXPLICIT_WEAR_POS_RE = re.compile(r"(?:입혀|씌워|신겨|착용해)\s*(?:줘|주|봐|볼|달라|드려)", re.I)
 _TRY_ON_RE = re.compile(
@@ -320,6 +483,7 @@ _TRY_ON_RE = re.compile(
 )
 _NOT_TRY_ON_RE = re.compile(
     r"(?:지\s*(?:는|도|만)?|진)\s*(?:마|말|않)|말고|안\s*(?:입|씌|신|써|착용)|벗겨|벗고|빼\s*(?:줘|주)|제거|없애|치워|"
+    r"어깨에\s*걸쳐|넣어\s*입|빼\s*입|잠가|여며|열어|풀어|반대\s*손|반대\s*어깨|반대쪽|왼손|오른손|크로스(?!백)|"
     r"보여\s*주기만|보여\s*만|보기만|리스트|목록|착용\s*없이|이메일|메일|"
     r"(?:면|으면|어도|아도)\s*어때|을까|할까|어울릴까|어울려|어울리|어떨까|괜찮을까|\?|"
     r"공유|저장|배경|링크|가격|얼마|상세|어디서|구매처|don'?t",
@@ -378,6 +542,73 @@ def requested_count(text: str) -> int:
     return 1
 
 
+def wants_adjust_wearing(text: str, worn: list[dict[str, Any]]) -> tuple[str, str] | None:
+    """Detect an explicit request to change how an already-worn bag/outer/top is carried or styled."""
+    t = (text or "").strip()
+    if not t or _ADJUST_NEG_RE.search(t) or _UNSUPPORTED_ACTION_RE.search(t) or _HANDEDNESS_RE.search(t):
+        return None
+    mentioned = set(slots_mentioned(t))
+    worn_slots = {str(w.get("slot") or "") for w in worn}
+    bag_cue = "bag" in mentioned or bool(_BAG_CARRY_VERB_RE.search(t))
+
+    # Bag carry side / style (reject if any non-bag slot is mentioned)
+    if "bag" in worn_slots and not (mentioned - {"bag"}):
+        if re.search(r"반대(?:쪽)?\s*어깨", t) or (re.search(r"다른(?:\s*쪽)?\s*어깨", t) and bag_cue):
+            return ("bag", "opposite_shoulder")
+        if re.search(r"반대(?:쪽)?\s*손", t) or (re.search(r"다른(?:\s*쪽)?\s*손", t) and bag_cue):
+            return ("bag", "opposite_hand")
+        if re.search(r"반대쪽", t) and not _VIEW_TURN_RE.search(t) and bag_cue:
+            return ("bag", "opposite")
+        if re.search(r"왼쪽\s*어깨", t) and bag_cue:
+            return ("bag", "left_shoulder")
+        if re.search(r"오른쪽\s*어깨", t) and bag_cue:
+            return ("bag", "right_shoulder")
+        if re.search(r"왼\s*손|왼쪽\s*손", t) and bag_cue:
+            return ("bag", "left_hand")
+        if re.search(r"오른\s*손|오른쪽\s*손", t) and bag_cue:
+            return ("bag", "right_hand")
+        if re.search(r"크로스(?:로|\s*매|\s*메|\s*착용|\s*걸)", t) and bag_cue:
+            return ("bag", "crossbody")
+
+    # Outer open / closed / draped (reject if any non-outer slot is mentioned)
+    if "outer" in worn_slots and not (mentioned - {"outer"}):
+        has_outer_cue = "outer" in mentioned or bool(re.search(r"단추|지퍼|앞섬|앞섶|겉옷|코트|재킷|자켓", t))
+        if re.search(r"어깨에\s*걸쳐", t):
+            return ("outer", "draped")
+        if has_outer_cue and re.search(
+            r"(?:단추\s*(?:를\s*)?채워|지퍼\s*(?:를\s*)?올려|잠가|잠궈|여며|닫아)(?:\s*(?:줘|주|입|놔|봐|달라|볼래|볼게|주시|세요|라)|(?:\s*[.!])?$)",
+            t,
+        ):
+            return ("outer", "closed")
+        if (
+            has_outer_cue
+            and not _OUTER_OPEN_EXCL_RE.search(t)
+            and re.search(
+                r"(?:지퍼\s*(?:를\s*)?내려|풀어|열어|오픈해)(?:\s*(?:줘|주|입|놔|봐|달라|볼래|볼게|주시|세요|라)|(?:\s*[.!])?$)",
+                t,
+            )
+        ):
+            return ("outer", "open")
+
+    # Top tucked / untucked (allow 'bottom' only as waistband reference, e.g. '셔츠 바지 안에 넣어 줘')
+    top_other = mentioned - {"top"}
+    top_cue = "top" in mentioned or bool(
+        re.search(r"넣어\s*입|빼\s*입|꺼내\s*입|밖으로\s*빼|안으로\s*넣|집어\s*넣|(?:바지|치마|스커트|팬츠|하의)\s*안에\s*넣어", t)
+    )
+    if (
+        "top" in worn_slots
+        and top_cue
+        and not re.search(r"옷장|서랍|장바구니|리스트|목록", t)
+        and (not top_other or top_other == {"bottom"})
+    ):
+        if re.search(r"밖으로\s*빼|빼\s*입|꺼내\s*(?:입|줘|주|봐)", t):
+            return ("top", "untucked")
+        if re.search(r"넣어\s*입|안으로\s*넣|집어\s*넣|(?:(?:바지|치마|스커트|팬츠|하의)\s*)?안에\s*넣어", t):
+            return ("top", "tucked")
+
+    return None
+
+
 def wants_try_on(text: str) -> bool:
     if not text or not _TRY_ON_RE.search(text):
         return False
@@ -423,7 +654,7 @@ _LEAK_CLOSE_RE = re.compile(
 )
 _LEAK_CALL_INLINE_RE = re.compile(r"<\s*call\s*:[a-z0-9_]+", re.I)
 _LEAK_PIPE_RE = re.compile(r"<\|[^|>]+\|>")
-_LEAK_JSON_KEYS = frozenset({"items", "query", "slots", "garment_id", "garment_ids", "scene", "angle", "question", "arguments", "parameters", "function", "function_call", "tool_name"})
+_LEAK_JSON_KEYS = frozenset({"items", "query", "slots", "style", "garment_id", "garment_ids", "scene", "angle", "question", "arguments", "parameters", "function", "function_call", "tool_name"})
 _LEAK_BARE_CALL_RE = re.compile(
     r"(?:print\s*\(\s*)?(?:default_api\s*\.\s*)?(?:" + "|".join(sorted(_KNOWN_TOOLS)) + r")\s*\(",
     re.I,
@@ -471,7 +702,7 @@ def _strip_all_leaked_markup(text: str) -> str:
                     i = end
                     continue
             except ValueError:
-                if re.search(r'"(?:items|query|slots|garment_ids?|scene|angle|arguments|function_call|tool_name)"', s[i:]):
+                if re.search(r'"(?:items|query|slots|style|garment_ids?|scene|angle|arguments|function_call|tool_name)"', s[i:]):
                     break
         out.append(s[i])
         i += 1
@@ -688,6 +919,8 @@ def _infer_tool_from_obj(obj: dict[str, Any]) -> tuple[str, dict[str, Any]] | No
         return "change_background", obj
     if isinstance(obj.get("angle"), (str, int)):
         return "rotate_avatar", {"angle": str(obj["angle"])}
+    if isinstance(obj.get("slot"), str) and isinstance(obj.get("style"), str):
+        return "adjust_wearing", {k: v for k, v in obj.items() if k in ("slot", "style", "garment_id")}
     if isinstance(obj.get("garment_id"), str):
         return "wear_from_closet", {"garment_id": obj["garment_id"]}
     if isinstance(obj.get("garment_ids"), list):
@@ -817,6 +1050,7 @@ def _clean_closet(raw: Any) -> dict[str, dict[str, str]]:
             "name": _s(item.get("name"), 45),
             "brand": _s(item.get("brand"), 32),
             "category": item["category"],
+            "slot": item["slot"] if item.get("slot") in BODY_SLOTS else "",
             "price": _s(item.get("price"), 28),
             "retailer": _s(item.get("retailer"), 36),
             "price_checked": item.get("price_checked") is True,
@@ -863,22 +1097,33 @@ def _clean_weather(raw: Any) -> dict[str, str]:
     return out
 
 
-def _clean_worn(raw: Any) -> list[dict[str, str]]:
+def _clean_bag_side(raw: Any) -> str:
+    s = _s(raw, 24).lower()
+    return s if (s in _CONCRETE_BAG_STYLES or s == "unknown") else ""
+
+
+def _clean_worn(raw: Any) -> list[dict[str, Any]]:
     out = []
     for item in raw[:MAX_WORN_SLOTS] if isinstance(raw, list) else []:
         if isinstance(item, dict) and item.get("name"):
-            out.append(
-                {
-                    "id": _s(item.get("id"), 60),
-                    "slot": item.get("slot") if item.get("slot") in BODY_SLOTS else "other",
-                    "brand": _s(item.get("brand"), 32),
-                    "name": _s(item.get("name"), 45),
-                    "category": item.get("category") if item.get("category") in CATEGORIES else "",
-                    "price": _s(item.get("price"), 28),
-                    "retailer": _s(item.get("retailer"), 36),
-                    "price_checked": item.get("price_checked") is True,
-                }
-            )
+            slot = item.get("slot") if item.get("slot") in BODY_SLOTS else "other"
+            raw_style = _s(item.get("style"), 20).lower()
+            style = raw_style if raw_style in STYLES_BY_SLOT.get(slot, ("auto",)) else "auto"
+            entry: dict[str, Any] = {
+                "id": _s(item.get("id"), 60),
+                "slot": slot,
+                "brand": _s(item.get("brand"), 32),
+                "name": _s(item.get("name"), 45),
+                "category": item.get("category") if item.get("category") in CATEGORIES else "",
+                "price": _s(item.get("price"), 28),
+                "retailer": _s(item.get("retailer"), 36),
+                "price_checked": item.get("price_checked") is True,
+                "style": style,
+            }
+            bs = _clean_bag_side(item.get("bag_side"))
+            if bs:
+                entry["bag_side"] = bs
+            out.append(entry)
     return out
 
 
@@ -924,24 +1169,29 @@ def _clean_saved_looks(raw: Any) -> list[dict[str, Any]]:
 def _format_context_block(
     profile: dict[str, Any],
     appearance: dict[str, str],
-    worn: list[dict[str, str]],
+    worn: list[dict[str, Any]],
     size_rec: dict[str, Any],
     saved_looks: list[dict[str, Any]],
     weather: dict[str, str],
+    bag_side: str = "",
+    current_angle: str = "0",
 ) -> str:
     worn = [{**w, "price": spoken_won(w["price"])} for w in worn]
     merged_app = {k: v for k, v in appearance.items() if k != "base_outfit"}
     if profile.get("gender"):
         merged_app["gender_presentation"] = profile["gender"]
     profile = {**profile, "name": _call_name(profile)} if profile.get("name") else profile
-    payload = {
+    payload: dict[str, Any] = {
         "customer_profile": profile or "미입력",
         "remembered_appearance": merged_app or "분석 전",
         "current_weather": weather or "서울 강남",
         "currently_worn": worn or [],
+        "current_angle": current_angle or "0",
         "current_size_recommendation": size_rec or {},
         "recent_saved_looks": saved_looks or [],
     }
+    if bag_side:
+        payload["bag_side"] = bag_side
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -949,10 +1199,12 @@ def _instruction(
     closet: dict[str, dict[str, str]],
     profile: dict[str, Any],
     appearance: dict[str, str],
-    worn: list[dict[str, str]],
+    worn: list[dict[str, Any]],
     size_rec: dict[str, Any],
     saved_looks: list[dict[str, Any]],
     weather: dict[str, str],
+    bag_side: str = "",
+    current_angle: str = "0",
 ) -> str:
     call_name = _call_name(profile)
     name_rule = (
@@ -964,7 +1216,7 @@ def _instruction(
         "대화 중 '[중요: 아바타·고객 전환]' 알림이 오면 이전 이름·성별·신체 치수는 즉시 폐기하고 최신 호칭과 프로필만 사용합니다.\n"
     )
     closet_json = json.dumps([{"id": gid, **meta, "price": spoken_won(meta["price"])} for gid, meta in list(closet.items())[:45]], ensure_ascii=False)
-    ctx_json = _format_context_block(profile, appearance, worn, size_rec, saved_looks, weather)
+    ctx_json = _format_context_block(profile, appearance, worn, size_rec, saved_looks, weather, bag_side, current_angle)
     return (
         "당신은 파리와 밀라노 컬렉션을 30년 취재한 패션 에디터 출신의 VIP 전담 스타일리스트입니다. 고객의 카메라 영상이나 현재 피팅 모습이 이미지로 전달됩니다.\n"
         "전문가답게 말하는 법 (무조건 칭찬 금지 · 확실한 첨언): '예뻐요', '잘 어울려요', '다 좋아요', '고급스러워요' 같은 빈말·아부는 절대 하지 않습니다. "
@@ -985,7 +1237,10 @@ def _instruction(
         "하지만 고객이 '그래도 씌워 줘', '일단 입혀 봐', '착용해 줘'처럼 시착을 요청하면 절대 거절하거나 다른 옷을 권하며 버티지 마세요. "
         "'솔직히 무드가 과할 수 있지만, 직접 보고 판단하시게 바로 씌워 볼게요.'처럼 짧은 한마디 첨언만 남기고 즉시 search_and_try_on을 호출하세요.\n"
         "2. '아우터랑 가방 하나씩'처럼 여러 품목이면 items에 모두 담아 한 번만 호출합니다. 요청하지 않은 품목은 넣지 않습니다.\n"
-        "3. 벗겨·빼 달라는 요청은 즉시 take_off를 호출합니다. 말로만 대답하지 않습니다.\n"
+        "3. 벗겨·빼 달라는 요청은 즉시 take_off를 호출합니다. 말로만 대답하지 않습니다. 단, '셔츠 밖으로 빼 줘 / 빼 입어 줘'는 벗기기가 아니라 adjust_wearing(top, untucked)입니다.\n"
+        "   - 착용 방식 조정(adjust_wearing): 이미 입은 가방의 손·어깨·크로스 변경, 아우터 열기·잠그기·어깨 걸치기, 상의 넣어/빼 입기는 새 검색 없이 반드시 adjust_wearing을 호출하세요. "
+        "left_*/right_*는 착용자 해부학적 좌/우 기준이며(정면 0도에서 착용자 왼손=화면 오른쪽, 뒷모습 180도에서 착용자 왼손=화면 왼쪽), '반대 손/반대쪽 어깨/반대쪽' 요청은 화면 각도로 추측하지 말고 opposite_hand/opposite_shoulder/opposite를 그대로 넘기세요.\n"
+        "   - 미지원 동작 빈말 금지: '주머니에 손 넣어 줘', '소매 걷어 줘', '팔짱 껴 줘'처럼 툴이 없는 동작은 절대 '해 드릴게요'라고 약속하지 말고, 현재 지원하지 않는다고 한 문장으로 솔직하게 답하세요.\n"
         "4. wear_from_closet은 고객이 옷장 옷이나 아까 입었던/방금 리스트로 본 옷('첫 번째 거 입혀 줘', '완더 백 입혀 줘')을 직접 가리켰을 때 씁니다.\n"
         "5. 말은 아주 짧게 합니다. 보통 한 문장, 길어도 두 문장입니다. 옷을 찾거나 입히는 동안은 조용히 있고, 질문은 꼭 필요할 때 하나만 합니다. "
         "고객이 질문에 답하지 않으면 다시 묻거나 말을 덧붙이지 말고 기다립니다. 고객이 조용히 하라고 하면 '네'라고만 답합니다. "
@@ -1002,7 +1257,7 @@ def _instruction(
         "아래 목차에 걸리는 질문은 안다고 생각해도 기억으로 답하지 마세요. 아무 말도 하기 전에 fashion_insight를 호출하고, 답에는 자료에 나온 전문 용어나 기준(기장, 조직, 가닥 수, 비율, 유래 등)을 하나 이상 넣습니다.\n"
         f"자료실 목차: {fashion_knowledge.topics()}\n"
         "11. '[진행 상황]', '[검색 결과]', '[추천 리스트]', '[피팅 완료]'로 시작하는 글은 고객의 말이 아니라 시스템 알림입니다. 읽거나 언급하지 말고 안내대로 이어서 말하세요.\n"
-        "12. '<function_calls>', '<tool_code>', '<invoke>', '<thought>', JSON, 코드 블록, 함수 이름(search_and_try_on 등)을 절대로 소리 내어 읽거나 텍스트로 출력하지 마세요. 모든 기능은 반드시 내장 함수 호출로만 실행합니다.\n"
+        "12. '<function_calls>', '<tool_code>', '<invoke>', '<thought>', JSON, 코드 블록, 함수 이름(search_and_try_on, adjust_wearing 등)을 절대로 소리 내어 읽거나 텍스트로 출력하지 마세요. 모든 기능은 반드시 내장 함수 호출로만 실행합니다.\n"
         "\n[사실 규칙]\n"
         "- 고객이 입은 옷은 currently_worn 목록뿐입니다. 목록에 없는 옷을 입고 있다고 말하지 않습니다.\n"
         "- 가격은 고객이 물을 때만 말합니다. 먼저 꺼내지 않습니다. 물으면 데이터의 price에 적힌 한글을 그대로 읽습니다. 예: '백삼십이만 원'. '일백', '일천', '일십'처럼 앞에 '일'을 붙이지 않습니다. '몇백만 원대' 같은 표현은 쓰지 않습니다. price_checked가 false인 가격은 판매 페이지에서 직접 확인한 값이 아니므로 '참고 가격으로'라고 붙여 말합니다. 가격이 비어 있으면 매장 확인이 필요하다고 말합니다.\n"
@@ -1050,6 +1305,10 @@ class _Bridge:
             self.appearance["gender_presentation"] = self.profile["gender"]
         self.worn = _clean_worn(hello.get("worn"))
         self.has_look = bool(hello.get("has_look")) if "has_look" in hello else bool(self.worn)
+        self.bag_side = _clean_bag_side(hello.get("bag_side"))
+        self.current_angle = _s(hello.get("current_angle"), 12) or "0"
+        raw_seq = hello.get("ctx_seq")
+        self.last_ctx_seq = raw_seq if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else -1
         self.size_rec = _clean_size_rec(hello.get("size_rec"))
         self.saved_looks = _clean_saved_looks(hello.get("saved_looks"))
         self.weather = _clean_weather(hello.get("weather"))
@@ -1062,6 +1321,7 @@ class _Bridge:
         self.recycle = False
         self.ws_lock = asyncio.Lock()
         self.write_lock = asyncio.Lock()
+        self._tell_lock = asyncio.Lock()
 
         self.busy_since: float | None = None
         self.pending_ctx: str | None = None
@@ -1071,7 +1331,8 @@ class _Bridge:
         self._session_persona = self._persona
         self.tool_tasks: dict[str, asyncio.Task[None]] = {}
         self.searched = 0
-        self.fitting_until = 0.0  # the browser is rendering an outfit; cleared by its "fitted" message
+        self.pending_fits: dict[str, PendingFit] = {}
+        self.fitting_until = 0.0  # legacy mirror of latest pending fit expiry
         self.play_until = 0.0  # when the audio already sent will have finished playing
         self.open_question = False  # the stylist asked something and the customer has not answered yet
         self.last_said = ""
@@ -1096,6 +1357,7 @@ class _Bridge:
         self.raw_model_text = ""
         self.shown: list[str] = []  # item cards already on screen for this utterance
         self.acted = False  # a wearing/searching/removing tool already ran for this utterance
+        self._corrected_unsupported = False
 
         self.engine: asyncio.Task[None] | None = None
         self.reaper: asyncio.Task[None] | None = None
@@ -1120,6 +1382,7 @@ class _Bridge:
         if self.reaper:
             self.reaper.cancel()
             self.reaper = None
+        self._absorb_context(hello)
         async with self.ws_lock:
             old, self.ws, self.online = self.ws, websocket, True
             backlog, self.backlog = self.backlog, []
@@ -1134,7 +1397,6 @@ class _Bridge:
             await old.close()
         except (WebSocketDisconnect, RuntimeError):
             pass
-        self._absorb_context(hello)
         await self._flush_ctx()
         await self._serve(websocket)
 
@@ -1219,14 +1481,17 @@ class _Bridge:
         if not samples.size:
             return
         rms = float(np.sqrt(np.mean(samples * samples)))
-        if rms > max(260.0, self.noise * 3.0):
+        playing = time.monotonic() < self.play_until
+        threshold = max(900.0, self.noise * 6.0) if playing else max(260.0, self.noise * 3.0)
+        if rms > threshold:
             self.loud += 1
             if self.loud >= 2:
                 self.voice_at, self.unanswered = time.monotonic(), True
         else:
             self.loud = 0
-        # Fast down, slow up, so speech never becomes the "noise" level.
-        self.noise = max(20.0, self.noise + (rms - self.noise) * (0.2 if rms < self.noise else 0.004))
+        # Fast down, slow up, so speech never becomes the "noise" level (skip upward drift during playback echo).
+        if not playing or rms < self.noise:
+            self.noise = max(20.0, self.noise + (rms - self.noise) * (0.2 if rms < self.noise else 0.004))
 
     def _customer_has_floor(self) -> bool:
         since = time.monotonic() - self.voice_at
@@ -1250,14 +1515,28 @@ class _Bridge:
 
     def _ctx_json(self) -> str:
         return _format_context_block(
-            self.profile, self.appearance, self.worn, self.size_rec, self.saved_looks, self.weather
+            self.profile,
+            self.appearance,
+            self.worn,
+            self.size_rec,
+            self.saved_looks,
+            self.weather,
+            self.bag_side,
+            self.current_angle,
         )
 
-    async def _flush_ctx(self, ignore_floor: bool = False) -> None:
+    async def _flush_ctx(self, ignore_floor: bool = False, ignore_tools: bool = False) -> None:
         """Context may only be sent between turns; mid-turn client content would cut the model's speech."""
         ctx = self.pending_ctx
         notice = self.pending_notice
-        if (not ctx or (ctx == self.last_ctx and not notice)) or self._busy() or (not ignore_floor and self._customer_has_floor()) or self.tool_tasks or not self.up.is_set():
+        if (
+            not ctx
+            or (ctx == self.last_ctx and not notice)
+            or self._busy()
+            or (not ignore_floor and self._customer_has_floor())
+            or (not ignore_tools and self.tool_tasks)
+            or not self.up.is_set()
+        ):
             return
         self.pending_ctx = None
         self.pending_notice = None
@@ -1311,7 +1590,9 @@ class _Bridge:
                 self._absorb_context(msg)
                 await self._flush_ctx()
             elif kind == "fitted":
-                await self._on_fitted(msg.get("ok") is True)
+                task = asyncio.create_task(self._on_fitted(msg))
+                self.replies.add(task)
+                task.add_done_callback(self.replies.discard)
             elif kind == "text":
                 await self._send_text(str(msg.get("text", ""))[:600])
             elif kind == "stop":
@@ -1320,7 +1601,14 @@ class _Bridge:
                 return
 
     def _absorb_context(self, msg: dict[str, Any]) -> None:
+        raw_seq = msg.get("ctx_seq")
+        if isinstance(raw_seq, int) and not isinstance(raw_seq, bool):
+            if raw_seq < self.last_ctx_seq:
+                logger.info("ignoring stale context ctx_seq=%d < last=%d", raw_seq, self.last_ctx_seq)
+                return
+            self.last_ctx_seq = raw_seq
         prev_persona = self._persona
+        prev_worn = list(self.worn)
         if isinstance(msg.get("closet"), list):
             self.closet = _clean_closet(msg["closet"])
         self.profile = _clean_profile(msg.get("profile"))
@@ -1330,10 +1618,62 @@ class _Bridge:
             self.appearance["gender_presentation"] = self.profile["gender"]
         if isinstance(msg.get("weather"), dict):
             self.weather = _clean_weather(msg["weather"])
-        self.worn = _clean_worn(msg.get("worn"))
+        has_worn_field = "worn" in msg
+        if has_worn_field:
+            self.worn = _clean_worn(msg.get("worn"))
+        if "bag_side" in msg:
+            self.bag_side = _clean_bag_side(msg.get("bag_side"))
+        elif has_worn_field and not any(w.get("slot") == "bag" for w in self.worn):
+            self.bag_side = ""
+        if "current_angle" in msg:
+            self.current_angle = _s(msg.get("current_angle"), 12) or "0"
         self.has_look = bool(msg.get("has_look")) if "has_look" in msg else bool(self.worn)
         self.size_rec = _clean_size_rec(msg.get("size_rec"))
         self.saved_looks = _clean_saved_looks(msg.get("saved_looks"))
+
+        self._prune_pending_fits()
+        if has_worn_field and self.pending_fits:
+            new_ids = {w["id"] for w in self.worn if w.get("id")}
+            new_slots = {w["slot"] for w in self.worn if w.get("slot")}
+            removed = [
+                w
+                for w in prev_worn
+                if (w.get("id") and w["id"] not in new_ids) or (not w.get("id") and w.get("slot") not in new_slots)
+            ]
+            for pf in self.pending_fits.values():
+                if pf.cancelled or pf.kind == "take_off":
+                    continue
+                t_ids = pf.target_ids or ({pf.garment_id} if pf.garment_id else set())
+                t_slots = pf.target_slots or ({pf.slot} if pf.slot else set())
+                for rem in removed:
+                    rem_id = str(rem.get("id") or "")
+                    rem_slot = str(rem.get("slot") or "")
+                    is_target = bool((t_ids and rem_id in t_ids) or (not t_ids and t_slots and rem_slot in t_slots))
+                    if is_target:
+                        if t_ids:
+                            pf.removed_target_ids.add(rem_id)
+                            if t_ids <= pf.removed_target_ids:
+                                pf.cancelled = True
+                                logger.info("pending fit %s (%s) cancelled: all targets removed (%s)", pf.fit_id, pf.kind, rem.get("name"))
+                            else:
+                                label = f"{rem.get('brand', '')} {rem.get('name', '')}".strip() or rem_slot
+                                if label and label not in pf.concurrent_removed:
+                                    pf.concurrent_removed.append(label)
+                                logger.info("pending fit %s (%s) partial target removed (%s); keeping active", pf.fit_id, pf.kind, rem.get("name"))
+                        else:
+                            pf.cancelled = True
+                            logger.info("pending fit %s (%s) cancelled: target removed (%s)", pf.fit_id, pf.kind, rem.get("name"))
+                    else:
+                        if pf.kind in ("try_on", "import_and_wear") and rem_slot:
+                            if rem_slot in t_slots and rem_slot in new_slots:
+                                continue
+                            if rem_slot in ("top", "bottom") and "dress" in t_slots and "dress" in new_slots:
+                                continue
+                            if rem_slot == "dress" and bool(t_slots & {"top", "bottom"}) and bool(new_slots & {"top", "bottom"}):
+                                continue
+                        label = f"{rem.get('brand', '')} {rem.get('name', '')}".strip() or rem_slot
+                        if label and label not in pf.concurrent_removed:
+                            pf.concurrent_removed.append(label)
         new_persona = self._persona_key()
         if new_persona != prev_persona:
             self._persona = new_persona
@@ -1354,7 +1694,7 @@ class _Bridge:
             return
         self.busy_since = None
         await self._flush_ctx(ignore_floor=True)
-        self.user_text, self.user_text_closed, self.acted, self.shown = text, True, False, []
+        self.user_text, self.user_text_closed, self.acted, self.shown, self._corrected_unsupported = text, True, False, [], False
         self.quiet, self.open_question = wants_quiet(text), False
         self._mark_busy()
         sent = await self._write(
@@ -1379,7 +1719,15 @@ class _Bridge:
                 parts=[
                     types.Part(
                         text=_instruction(
-                            self.closet, self.profile, self.appearance, self.worn, self.size_rec, self.saved_looks, self.weather
+                            self.closet,
+                            self.profile,
+                            self.appearance,
+                            self.worn,
+                            self.size_rec,
+                            self.saved_looks,
+                            self.weather,
+                            self.bag_side,
+                            self.current_angle,
                         )
                     )
                 ]
@@ -1488,19 +1836,19 @@ class _Bridge:
         if sc.interrupted:
             tail = self.scrubber.flush_end()
             if tail.strip():
-                self.last_said = (self.last_said + tail)[-200:]
                 await self._ws_send({"type": "transcript", "role": "stylist", "text": tail})
             if self.scrubber.leaked:
                 logger.warning("stripped leaked tool markup on interrupt: %s", self.scrubber.raw[-240:])
             self.scrubber.reset()
             self.raw_model_text = ""
+            self.last_said = ""
             self.busy_since = None
             self.play_until = 0.0
             await self._ws_send({"type": "interrupted"})
         if sc.input_transcription and sc.input_transcription.text:
             self._mark_busy()
             if self.user_text_closed:
-                self.user_text, self.user_text_closed, self.acted, self.shown = "", False, False, []
+                self.user_text, self.user_text_closed, self.acted, self.shown, self._corrected_unsupported = "", False, False, [], False
             self.open_question, self.last_said = False, ""
             self.user_text = (self.user_text + sc.input_transcription.text)[-600:]
             self.quiet = wants_quiet(self.user_text)
@@ -1537,13 +1885,21 @@ class _Bridge:
             turn_said = self.last_said
             self.last_said = ""
             await self._rescue_leaked_tool_calls(raw_turn)
+            await self._adjust_wearing_if_model_forgot()
             await self._take_off_if_model_forgot()
             await self._try_on_if_model_forgot()
             await self._browse_if_model_forgot(turn_said)
+            await self._correct_unsupported_promise(turn_said)
             await self._show_info_if_model_forgot()
             if turn_said.strip():
                 self.prev_stylist_said = turn_said[-240:]
-            if self.user_text.strip() and slots_mentioned(self.user_text) and not wants_take_off(self.user_text):
+            if (
+                self.user_text.strip()
+                and slots_mentioned(self.user_text)
+                and not wants_take_off(self.user_text)
+                and wants_adjust_wearing(self.user_text, self.worn) is None
+                and not _UNSUPPORTED_ACTION_RE.search(self.user_text)
+            ):
                 self.last_request_text = self.user_text.strip()[-200:]
             if self.user_text_closed:
                 self.user_text = ""
@@ -1554,7 +1910,21 @@ class _Bridge:
 
     async def _run_tool(self, call: Any) -> dict[str, Any] | None:
         args = call.args or {}
-        self.acted = self.acted or call.name in ("search_and_try_on", "browse_items", "wear_from_closet", "take_off", "show_item_info", "share_look", "email_look")
+        logger.info("tool_call name=%s id=%s args=%s", call.name, call.id, json.dumps(args, ensure_ascii=False, default=str)[:240])
+        self.acted = self.acted or call.name in (
+            "search_and_try_on",
+            "browse_items",
+            "wear_from_closet",
+            "take_off",
+            "adjust_wearing",
+            "show_item_info",
+            "rotate_avatar",
+            "change_background",
+            "save_look",
+            "share_look",
+            "email_look",
+            "fashion_insight",
+        )
         if call.name == "browse_items":
             return self._start_search(call, args, wear=False)
         if call.name == "search_and_try_on":
@@ -1569,6 +1939,12 @@ class _Bridge:
             if not wear:
                 logger.info("overrode search_and_try_on -> browse_items (user requested view-only)")
             return self._start_search(call, args, wear=wear)
+        if call.name == "adjust_wearing":
+            return await self._adjust_wearing(
+                str(args.get("slot", "")),
+                str(args.get("style", "")),
+                str(args.get("garment_id", "")),
+            )
         if call.name == "take_off":
             raw = args.get("slots")
             slots = [str(x) for x in raw] if isinstance(raw, list) else []
@@ -1586,6 +1962,7 @@ class _Bridge:
             angle = str(args.get("angle", "0"))
             if angle not in {"0", "90", "180", "270"}:
                 return {"error": "0, 90, 180, 270 중 하나를 지정하세요."}
+            self.current_angle = angle
             await self._ws_send({"type": "rotate_avatar", "angle": angle})
             return {"result": "아바타를 돌렸습니다."}
         if call.name == "save_look":
@@ -1643,9 +2020,12 @@ class _Bridge:
             }
         if gid not in self.closet:
             return {"error": "그 id는 옷장에 없습니다. 사과나 설명 없이 바로 search_and_try_on으로 찾으세요."}
-        await self._ws_send({"type": "try_on", "garment_id": gid})
         item = self.closet[gid]
-        self._start_fitting()
+        cat = str(item.get("category") or "")
+        raw_slot = str(item.get("slot") or "")
+        eff_slot = raw_slot if raw_slot in BODY_SLOTS else (fashion_ai.infer_accessory_slot(str(item.get("name") or "")) if cat == "accessory" else cat)
+        fit_id = self._start_fitting("try_on", gid, eff_slot)
+        await self._ws_send({"type": "try_on", "fit_id": fit_id, "garment_id": gid})
         return {"result": f"'{item['brand']} {item['name']}' 입히는 중입니다. 한 문장으로 짧게만 말하고 질문은 하지 마세요. 이미 입었다고 말하지 마세요."}
 
     async def _show_item_info(self, ids: list[str]) -> dict[str, Any]:
@@ -1698,7 +2078,81 @@ class _Bridge:
         logger.info("item info shown from transcript (model did not call the tool)")
         await self._show_item_info([])
 
-    async def _take_off(self, slots: list[str]) -> dict[str, Any]:
+    async def _adjust_wearing(self, slot: str, style: str, garment_id: str = "") -> dict[str, Any]:
+        clean_slot = _s(slot, 20).lower()
+        clean_style = _s(style, 24).lower()
+        clean_gid = _s(garment_id, 60)
+        if clean_slot not in _ADJUST_SLOTS:
+            return {"error": "착용 방식 조정은 가방(bag), 아우터(outer), 상의(top)만 지원합니다."}
+        if clean_style not in _ALLOWED_ADJUST_BY_SLOT[clean_slot]:
+            return {"error": f"{_SLOT_KO.get(clean_slot, clean_slot)}에서는 '{clean_style}' 스타일을 지원하지 않습니다."}
+        target: dict[str, Any] | None = None
+        if clean_gid:
+            by_id = next((w for w in self.worn if w.get("id") == clean_gid), None)
+            if by_id is not None:
+                if by_id.get("slot") != clean_slot:
+                    return {"error": f"'{by_id.get('name', '')}'은(는) {_SLOT_KO.get(clean_slot, clean_slot)} 부위가 아닙니다."}
+                target = by_id
+        if target is None:
+            target = next((w for w in self.worn if w.get("slot") == clean_slot), None)
+        if target is None:
+            return {"error": f"지금 착용 중인 {_SLOT_KO.get(clean_slot, clean_slot)}이(가) 없습니다. 먼저 착용한 뒤 조정할 수 있다고 한 문장으로 안내하세요."}
+
+        current = ""
+        if clean_slot == "bag":
+            for cand in (target.get("style"), target.get("bag_side"), self.bag_side):
+                tok = str(cand or "").strip().lower()
+                if tok in _CONCRETE_BAG_STYLES:
+                    current = tok
+                    break
+        elif clean_slot == "outer":
+            tok = str(target.get("style") or "").strip().lower()
+            current = "open" if (not tok or tok == "auto") else tok
+        else:
+            tok = str(target.get("style") or "").strip().lower()
+            if tok and tok != "auto":
+                current = tok
+
+        if clean_style in _RELATIVE_STYLES:
+            resolved = resolve_opposite_style(clean_slot, current, clean_style)
+            wire_style = resolved if resolved else clean_style
+        else:
+            wire_style = clean_style
+
+        self.acted = True
+        gid = str(target.get("id") or "")
+        fit_id = self._start_fitting("adjust_wearing", gid, clean_slot, wire_style)
+        await self._ws_send(
+            {"type": "adjust_wearing", "fit_id": fit_id, "slot": clean_slot, "garment_id": gid, "style": wire_style}
+        )
+        style_ko = _STYLE_KO.get(wire_style, wire_style)
+        name = str(target.get("name") or _SLOT_KO.get(clean_slot, clean_slot))
+        return {
+            "result": (
+                f"'{name}' 착용을 '{style_ko}'(으)로 바꾸고 있습니다. "
+                "'바로 옮겨 드릴게요'처럼 한 문장으로 짧게만 말하고 질문은 하지 마세요. "
+                "아직 완료되지 않았으니 이미 바꿨다고 말하지 마세요."
+            )
+        }
+
+    async def _adjust_wearing_if_model_forgot(self) -> None:
+        """The customer explicitly asked to adjust bag/outer/top wearing style, yet the model only talked."""
+        text = self.user_text.strip()
+        if self.acted or self.quiet or not self.user_text_closed or self.tool_tasks or not text:
+            return
+        parsed = wants_adjust_wearing(text, self.worn)
+        if not parsed:
+            return
+        slot, style = parsed
+        logger.warning(
+            "adjust_wearing applied from transcript (model did not call the tool): slot=%s style=%s text=%r",
+            slot,
+            style,
+            text[:80],
+        )
+        await self._adjust_wearing(slot, style)
+
+    async def _take_off(self, slots: list[str], rescued: bool = False) -> dict[str, Any]:
         wanted = set(slots)
         targets = [w for w in self.worn if "all" in wanted or w["slot"] in wanted]
         if not targets:
@@ -1707,7 +2161,12 @@ class _Bridge:
         self.acted = True
         ids = [w["id"] for w in targets]
         self.worn = [w for w in self.worn if w not in targets]
-        await self._ws_send({"type": "take_off", "garment_ids": ids})
+        fit_id = (
+            self._start_fitting("take_off", ids[0] if len(ids) == 1 else "", targets[0]["slot"] if len(targets) == 1 else "")
+            if rescued
+            else ""
+        )
+        await self._ws_send({"type": "take_off", "garment_ids": ids, "fit_id": fit_id})
         names = ", ".join(w["name"] for w in targets)
         return {"result": f"벗겼습니다: {names}. 한 문장으로 짧게 확인해 주세요."}
 
@@ -1719,7 +2178,7 @@ class _Bridge:
         slots = slots_mentioned(text)
         if slots and any("all" in slots or w["slot"] in slots for w in self.worn):
             logger.info("take_off applied from transcript (model did not call the tool)")
-            await self._take_off(slots)
+            await self._take_off(slots, rescued=True)
 
     async def _rescue_leaked_tool_calls(self, raw_turn: str) -> None:
         """If the model printed a tool call as XML/JSON instead of invoking it, execute the first valid one."""
@@ -1756,7 +2215,7 @@ class _Bridge:
         text = self.user_text.strip()
         if self.acted or self.quiet or not self.user_text_closed or self.tool_tasks or not text or refers_to_closet(text):
             return
-        if wants_take_off(text) or wants_item_info(text):
+        if wants_take_off(text) or wants_item_info(text) or _UNSUPPORTED_ACTION_RE.search(text) or wants_adjust_wearing(text, self.worn) is not None:
             return
         browse = wants_browse_only(text)
         followup = bool(_FOLLOWUP_GO_RE.fullmatch(text)) and bool(self.last_request_text or self.prev_stylist_said)
@@ -1801,6 +2260,39 @@ class _Bridge:
         self.acted = True
         call = types.FunctionCall(id=f"rescue-b-{secrets.token_hex(4)}", name="browse_items", args={"items": [{"query": query, "category": cat}], "count": cnt})
         self._start_search(call, call.args or {}, wear=False)
+
+    async def _correct_unsupported_promise(self, turn_said: str) -> None:
+        """One-shot honesty guard when the stylist promised an action that was neither supported nor executed."""
+        text = self.user_text.strip()
+        if self.acted or self.quiet or not self.user_text_closed or self.tool_tasks or self._corrected_unsupported or not text:
+            return
+        text_no_hand = _HANDEDNESS_RE.sub(" ", text)
+        has_cue = bool(
+            _UNSUPPORTED_ACTION_RE.search(text)
+            or slots_mentioned(text)
+            or _POSE_WEAR_CUE_RE.search(text_no_hand)
+            or _POSE_WEAR_CUE_RE.search(turn_said)
+        )
+        if not has_cue:
+            return
+        cleaned_said = _PROMISE_IDIOM_EXCL_RE.sub(" ", turn_said)
+        promised_action = bool(_UNSUPPORTED_PROMISE_RE.search(cleaned_said)) or (
+            bool(_UNSUPPORTED_ACTION_RE.search(text)) and bool(_EMPTY_PROMISE_RE.search(turn_said))
+        )
+        if not promised_action:
+            return
+        self.acted = True
+        self._corrected_unsupported = True
+        logger.warning("correcting unsupported empty promise text=%r said=%r", text[:80], turn_said[:100])
+        task = asyncio.create_task(
+            self._tell(
+                "[시스템 정정] 방금 약속한 동작은 실제로 실행되지 않았거나 현재 지원하지 않는 기능입니다. "
+                "적용했다고 말하지 말고, 현재 지원하는 착용 조정(가방 손·어깨·크로스, 아우터 열기·잠그기·어깨 걸치기, 상의 넣어/빼 입기) 외의 동작은 "
+                "직접 바꿀 수 없다고 한 문장으로 솔직하게 정정하세요. 어떤 툴(특히 검색)도 절대 호출하지 마세요."
+            )
+        )
+        self.replies.add(task)
+        task.add_done_callback(self.replies.discard)
 
     def _start_search(self, call: Any, args: dict[str, Any], wear: bool = True) -> dict[str, Any] | None:
         raw = args.get("items")
@@ -1848,39 +2340,231 @@ class _Bridge:
 
     # ------------------------------------------------------------ speaking up, briefly, and only when it is welcome
 
-    def _start_fitting(self) -> None:
-        self.fitting_until = time.monotonic() + 60
+    def _prune_pending_fits(self) -> None:
+        now = time.monotonic()
+        expired = [fid for fid, pf in self.pending_fits.items() if now >= pf.expires_at]
+        for fid in expired:
+            self.pending_fits.pop(fid, None)
+            logger.info("pending fit expired fit_id=%s", fid)
+        if not self.pending_fits and self.fitting_until <= now:
+            self.fitting_until = 0.0
+
+    def _start_fitting(
+        self,
+        kind: str = "try_on",
+        garment_id: str = "",
+        slot: str = "",
+        target_style: str = "",
+        fit_id: str = "",
+    ) -> str:
+        self._prune_pending_fits()
+        fid = fit_id or f"fit-{secrets.token_hex(6)}"
+        exp = time.monotonic() + FIT_TTL_S
+        self.pending_fits[fid] = PendingFit(
+            fit_id=fid,
+            kind=kind,
+            garment_id=garment_id,
+            slot=slot,
+            target_style=target_style,
+            expires_at=exp,
+            target_ids={garment_id} if garment_id else set(),
+            target_slots={slot} if slot else set(),
+        )
+        self.fitting_until = max(self.fitting_until, exp)
+        logger.info(
+            "fit_registered fit_id=%s kind=%s slot=%s garment_id=%s target_style=%s",
+            fid,
+            kind,
+            slot,
+            garment_id,
+            target_style,
+        )
+        return fid
 
     async def _tell(self, text: str) -> None:
-        """A system note the stylist answers aloud: only once nobody, above all the customer, is speaking."""
-        deadline = time.monotonic() + 40
-        while (self._busy() or self._customer_has_floor()) and time.monotonic() < deadline:
-            await asyncio.sleep(0.1)
-        if self.quiet:  # remember it, say nothing
-            await self._write(
-                lambda s: s.send_client_content(
-                    turns=types.Content(role="user", parts=[types.Part(text="[상태 동기화: 응답하지 말고 데이터로만 기억하세요] " + text)]),
-                    turn_complete=False,
+        """A system note the stylist answers aloud: serialized and sent only once nobody is speaking."""
+        t0 = time.monotonic()
+        async with self._tell_lock:
+            deadline = time.monotonic() + 40
+            while (self._busy() or self._customer_has_floor()) and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
+            waited = time.monotonic() - t0
+            await self._flush_ctx(ignore_floor=True, ignore_tools=True)
+            if self.quiet:  # remember it, say nothing
+                sent = await self._write(
+                    lambda s: s.send_client_content(
+                        turns=types.Content(role="user", parts=[types.Part(text="[상태 동기화: 응답하지 말고 데이터로만 기억하세요] " + text)]),
+                        turn_complete=False,
+                    )
                 )
+                logger.info("_tell mode=quiet sent=%s waited=%.2fs head=%r", sent, waited, text[:48])
+                return
+            self._mark_busy()
+            self.user_text_closed = True
+            sent = await self._write(
+                lambda s: s.send_client_content(turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
+            )
+            logger.info("_tell mode=speak sent=%s waited=%.2fs timed_out=%s head=%r", sent, waited, time.monotonic() >= deadline, text[:48])
+            if not sent:
+                self.busy_since = None
+
+    async def _on_fitted(self, ok_or_msg: bool | dict[str, Any]) -> None:
+        self._prune_pending_fits()
+        if isinstance(ok_or_msg, bool):
+            ok = ok_or_msg
+            fit_id = ""
+            resolved_ids: list[str] = []
+            status = "applied" if ok else "error"
+            applied_style = ""
+            slot = ""
+            bag_side = ""
+            detail = ""
+            worn_ids: list[str] | None = None
+        elif isinstance(ok_or_msg, dict):
+            ok = ok_or_msg.get("ok") is True
+            fit_id = _s(ok_or_msg.get("fit_id"), 60)
+            raw_rids = ok_or_msg.get("resolved_fit_ids")
+            resolved_ids = [_s(x, 60) for x in raw_rids[:16] if isinstance(x, str) and x.strip()] if isinstance(raw_rids, list) else []
+            status = _s(ok_or_msg.get("status"), 32).lower() or ("applied" if ok else "error")
+            applied_style = _s(ok_or_msg.get("applied_style"), 24).lower()
+            slot = _s(ok_or_msg.get("slot"), 20).lower()
+            bag_side = _clean_bag_side(ok_or_msg.get("bag_side"))
+            detail = _s(ok_or_msg.get("detail"), 160)
+            raw_wids = ok_or_msg.get("worn_ids")
+            worn_ids = [_s(x, 60) for x in raw_wids[:MAX_WORN_SLOTS] if isinstance(x, str)] if isinstance(raw_wids, list) else None
+        else:
+            return
+
+        lookup_ids = list(dict.fromkeys(([fit_id] if fit_id else []) + resolved_ids))
+        matched: list[PendingFit] = []
+        if lookup_ids:
+            for fid in lookup_ids:
+                pf = self.pending_fits.pop(fid, None)
+                if pf is not None:
+                    matched.append(pf)
+            if not matched:
+                logger.info("_on_fitted ignored reason=unknown_or_duplicate fit_ids=%s status=%s", lookup_ids, status)
+                return
+            primary = matched[0]
+        else:
+            if not self.pending_fits:
+                logger.info("_on_fitted ignored reason=no_pending_fit legacy_status=%s", status)
+                return
+            _, primary = self.pending_fits.popitem()
+            matched = [primary]
+
+        if not self.pending_fits:
+            self.fitting_until = 0.0
+
+        primary_tids = primary.target_ids or ({primary.garment_id} if primary.garment_id else set())
+        all_tids: set[str] = set()
+        for pf in matched:
+            all_tids.update(pf.target_ids or ({pf.garment_id} if pf.garment_id else set()))
+        all_cancelled = all(pf.cancelled for pf in matched)
+        if status == "applied" and (
+            all_cancelled
+            or (worn_ids is not None and primary.kind == "adjust_wearing" and primary_tids and not any(tid in worn_ids for tid in primary_tids))
+            or (
+                worn_ids is not None
+                and primary.kind in ("try_on", "import_and_wear")
+                and all_tids
+                and any(pf.removed_target_ids for pf in matched)
+                and not any(tid in worn_ids for tid in all_tids)
+            )
+        ):
+            status = "removed_by_user"
+            ok = False
+
+        concurrent_removed: list[str] = []
+        for pf in matched:
+            for nm in pf.concurrent_removed:
+                if nm not in concurrent_removed:
+                    concurrent_removed.append(nm)
+
+        if status in ("applied", "unchanged"):
+            if bag_side in _CONCRETE_BAG_STYLES:
+                self.bag_side = bag_side
+            elif (slot or primary.slot) == "bag" and applied_style in _CONCRETE_BAG_STYLES:
+                self.bag_side = applied_style
+
+        eff_slot = slot or primary.slot
+        eff_style = applied_style or primary.target_style
+        logger.info(
+            "_on_fitted fit_id=%s matched=%s kind=%s status=%s ok=%s slot=%s style=%s removed=%s cancelled=%s",
+            fit_id or primary.fit_id,
+            [p.fit_id for p in matched],
+            primary.kind,
+            status,
+            ok,
+            eff_slot,
+            eff_style,
+            concurrent_removed,
+            primary.cancelled,
+        )
+
+        if status == "cancelled":
+            return
+
+        slot_ko = _SLOT_KO.get(eff_slot, eff_slot or "아이템")
+        style_ko = _STYLE_KO.get(eff_style, eff_style)
+        removed_note = (
+            f" 동시에 고객이 직접 뺀 {', '.join(concurrent_removed)}도 제외된 상태이니 함께 짧게 확인해 주세요."
+            if concurrent_removed
+            else ""
+        )
+        short_ending = "질문은 하지 마세요." if self.open_question else "끝에 짧은 후속 질문 하나만 붙여도 됩니다."
+
+        if status == "removed_by_user":
+            await self._tell(
+                f"[피팅 완료] 고객이 진행 중이던 {slot_ko}을(를) 직접 빼서 변경이 취소되었습니다. "
+                f"절대 적용했다고 말하지 말고, 빼신 상태를 한 문장으로 짧게 확인하세요. {short_ending} 툴은 부르지 마세요."
             )
             return
-        self._mark_busy()
-        self.user_text_closed = True
-        sent = await self._write(
-            lambda s: s.send_client_content(turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
-        )
-        if not sent:
-            self.busy_since = None
+        if status == "unchanged":
+            if primary.kind == "adjust_wearing" and eff_style and eff_style != "auto":
+                unchanged_msg = (
+                    f"[피팅 완료] {slot_ko}은(는) 이미 '{style_ko}' 상태로 착용 중이라 그대로 두었습니다.{removed_note} "
+                    f"한 문장으로 짧게 알리세요. {short_ending} 툴은 부르지 마세요."
+                )
+            else:
+                unchanged_msg = (
+                    f"[피팅 완료] 해당 {slot_ko}은(는) 이미 착용 중이라 그대로 두었습니다.{removed_note} "
+                    f"한 문장으로 짧게 알리세요. {short_ending} 툴은 부르지 마세요."
+                )
+            await self._tell(unchanged_msg)
+            return
+        if status == "not_worn":
+            await self._tell(
+                f"[피팅 완료] 현재 {slot_ko}을(를) 착용하고 있지 않아 조정하지 못했습니다. "
+                f"먼저 착용한 뒤 요청해 달라고 한 문장으로 짧게 알리세요. {short_ending} 툴은 부르지 마세요."
+            )
+            return
+        if status in ("error", "unwearable", "not_found") or not ok:
+            reason = f" 사유: {detail}." if detail else ""
+            if primary.kind == "adjust_wearing":
+                await self._tell(
+                    f"[피팅 완료] {slot_ko} 착용 방식을 '{style_ko}'(으)로 바꾸지 못했습니다.{reason}{removed_note} "
+                    "적용했다고 말하지 말고 한 문장으로 솔직하게 알리세요. 툴은 부르지 마세요."
+                )
+            else:
+                await self._tell(
+                    f"[피팅 완료] 이번에는 입히지 못했습니다.{reason}{removed_note} 한 문장으로 짧게 알리세요. 툴은 부르지 마세요."
+                )
+            return
 
-    async def _on_fitted(self, ok: bool) -> None:
-        if time.monotonic() >= self.fitting_until:
-            return  # a manual change in the closet, nobody is waiting for a comment
-        self.fitting_until = 0.0
-        if self.tool_tasks:
+        if primary.kind == "adjust_wearing":
+            await self._tell(
+                f"[피팅 완료] {slot_ko} 착용 방식을 '{style_ko}'(으)로 변경 완료했습니다.{removed_note} "
+                f"방금 보낸 이미지를 보고 실제로 바뀐 모습을 한두 문장으로 짧게 확인해 주세요. 가격은 말하지 마세요. {short_ending} 툴은 부르지 마세요."
+            )
             return
-        if not ok:
-            await self._tell("[피팅 완료] 이번에는 입히지 못했습니다. 한 문장으로 짧게 알리세요.")
+        if primary.kind == "take_off":
+            await self._tell(
+                f"[피팅 완료] 요청하신 {slot_ko}을(를) 벗긴 모습이 반영되었습니다.{removed_note} "
+                f"한 문장으로 짧게 확인해 주세요. {short_ending} 툴은 부르지 마세요."
+            )
             return
+
         worn = ", ".join(f"{w['brand']} {w['name']}".strip() for w in self.worn) or "현재 착장"
         looks = " ".join(str(self.appearance.get(k) or "") for k in ("gender_presentation", "build_summary", "personal_color"))
         try:
@@ -1899,7 +2583,7 @@ class _Bridge:
         await self._tell(
             "[피팅 완료] 방금 보낸 이미지가 완성된 모습입니다. 실루엣, 비율, 소재, 색, 분위기 가운데 실제로 보이는 점을 기준으로 솔직하게 한두 문장으로 평하세요. "
             "아부하지 말고 어색하거나 과한 부분이 있으면 직설적으로 짚으며 더 나은 대안 하나를 첨언하고, 정말 잘 맞을 때만 구체적인 이유와 한 끗 보완 팁을 말하세요. "
-            "가격은 말하지 마세요. " + ending + hint + " 툴은 부르지 마세요."
+            f"가격은 말하지 마세요.{removed_note} " + ending + hint + " 툴은 부르지 마세요."
         )
 
     # ------------------------------------------------------------ expertise
@@ -1993,6 +2677,7 @@ class _Bridge:
             seen_sigs: set[str] = set()
             browse_ids: list[str] = []
             missed: list[str] = []
+            batch_fit_id = ""
             left = set(jobs)
             deadline = time.monotonic() + SEARCH_TIMEOUT_S
             try:
@@ -2032,11 +2717,34 @@ class _Bridge:
                         if isinstance(garment.get("image"), str) and garment["image"].startswith("data:image/"):
                             motion.cache.put(motion.digest("pubgarment", garment["image"]), b"1", {}, True)
                         msg_type = "import_and_wear" if wear else "browse_item"
-                        if not wear:
+                        payload: dict[str, Any] = {
+                            "type": msg_type,
+                            "garment": {"id": gid, "mine": True, **garment},
+                            "remaining": len(left),
+                        }
+                        if wear:
+                            g_cat = str(garment.get("category") or "")
+                            g_raw_slot = str(garment.get("slot") or "")
+                            g_slot = (
+                                g_raw_slot
+                                if g_raw_slot in BODY_SLOTS
+                                else (fashion_ai.infer_accessory_slot(str(garment.get("name") or "")) if g_cat == "accessory" else g_cat)
+                            )
+                            if not batch_fit_id:
+                                batch_fit_id = self._start_fitting("import_and_wear", gid, g_slot)
+                            else:
+                                batch_pf = self.pending_fits.get(batch_fit_id)
+                                if batch_pf is not None:
+                                    if gid:
+                                        batch_pf.target_ids.add(gid)
+                                    if g_slot:
+                                        batch_pf.target_slots.add(g_slot)
+                                    if batch_pf.cancelled and gid and gid not in batch_pf.removed_target_ids:
+                                        batch_pf.cancelled = False
+                            payload["fit_id"] = batch_fit_id
+                        else:
                             browse_ids.append(gid)
-                        await self._ws_send(
-                            {"type": msg_type, "garment": {"id": gid, "mine": True, **garment}, "remaining": len(left)}
-                        )
+                        await self._ws_send(payload)
             finally:
                 for job in left:
                     job.cancel()
@@ -2046,8 +2754,6 @@ class _Bridge:
             if not wear and browse_ids:
                 self.last_browse_ids = browse_ids
             await self._ws_send({"type": "search_done", "found": len(found), "missed": missed, "wear": wear})
-            if wear and found:
-                self._start_fitting()
             # Release tool_tasks as soon as results are delivered so waiting in _tell() never blocks the next turn's guards.
             if self.tool_tasks.get(key) is asyncio.current_task():
                 self.tool_tasks.pop(key, None)

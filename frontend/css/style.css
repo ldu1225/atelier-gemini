@@ -637,7 +637,7 @@ code { padding: 1px 6px; border-radius: 6px; background: var(--fill); font-size:
   body { overflow: hidden; }
   body.talking .panel { right: 412px; }
   body.talking .panel-head { right: 0; }
-  body.talking .cats, body.talking .card { left: calc(50% - 154px); }
+  body.talking .cats, body.talking .card, body.talking .pose-bar { left: calc(50% - 154px); }
   body.talking .card { width: min(560px, calc(100vw - 540px)); }
   body.talking .room { left: -308px; background-position: 50% 40%; }
   .mobile-only, .closet-head { display: none !important; }
@@ -664,7 +664,7 @@ code { padding: 1px 6px; border-radius: 6px; background: var(--fill); font-size:
   body.talking .voice { width: 320px; }
   body.talking .panel { right: 352px; }
   body.talking .panel-head .btn span { display: none; }
-  body.talking .cats, body.talking .card { left: calc(50% - 124px); }
+  body.talking .cats, body.talking .card, body.talking .pose-bar { left: calc(50% - 124px); }
   body.talking .cats button { padding: 0 11px; font-size: 13.5px; }
   body.talking .card { width: calc(100vw - 470px); }
 }

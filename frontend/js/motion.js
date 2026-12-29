@@ -11,6 +11,20 @@
   const POSE_KINDS = ["walk", "glance", "side"];
   const SHOW_CYCLE = ["walk", "glance", "side", "turn"];
   const IDLE_BETWEEN = 1; // 1 idle loop (4 s) between featured poses/turns
+  const REVOKE_DELAY_MS = 15000;
+  const PRIVATE_KEY_RE = /(?:^|[:|+])(?:me|live|imp|mine|search|trend)-/;
+  const isGoodClip = (clip) => Boolean(clip && clip.meta && clip.meta.ok !== false && clip.meta.dressed !== false);
+  const deferRevoke = (url) => {
+    if (typeof url === "string" && url.startsWith("blob:")) {
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore already revoked URL.
+        }
+      }, REVOKE_DELAY_MS);
+    }
+  };
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
   const VERT = `
@@ -72,8 +86,11 @@
       this.onReady = onReady;
       this.onState = onState || (() => {});
       this.clips = {};
+      this.loadGen = {};
       this.pending = new Set();
       this.current = "";
+      this.drawnVideo = null;
+      this.lastYaw = 0;
       this.loops = 0;
       this.cycleIdx = 0;
       this.prefer = prefer;
@@ -102,8 +119,8 @@
     }
 
     add(kind, clip) {
-      if (!this.usable || (this.clips[kind] && this.clips[kind].url === clip.url)) return;
-      const old = this.clips[kind];
+      if (!this.usable || !isGoodClip(clip) || (this.clips[kind] && this.clips[kind].url === clip.url)) return;
+      const gen = (this.loadGen[kind] = (this.loadGen[kind] || 0) + 1);
       const v = document.createElement("video");
       v.muted = true;
       v.playsInline = true;
@@ -111,22 +128,42 @@
       v.src = clip.url;
       const mine = { ...clip, v };
       const start = () => {
-        if (this.dead) return;
+        if (this.dead || this.loadGen[kind] !== gen) {
+          v.pause();
+          v.removeAttribute("src");
+          v.load();
+          return;
+        }
+        const prev = this.clips[kind];
+        const wasCurrent = this.current === kind;
         this.clips[kind] = mine;
         this.pending.delete(kind);
-        if (old) {
-          old.v.pause();
-          old.v.removeAttribute("src");
+        if (prev && prev.v !== v) {
+          prev.v.pause();
+          prev.v.removeAttribute("src");
+          prev.v.load();
         }
-        if (!this.canvas.dataset.box) {
-          this.canvas.width = v.videoWidth;
-          this.canvas.height = v.videoHeight;
-          this.canvas.dataset.box = JSON.stringify(clip.meta.box);
-          this.canvas.dataset.ratio = String(clip.meta.ratio);
+        if (!this.canvas.dataset.box || wasCurrent) {
+          if (v.videoWidth > 0 && v.videoHeight > 0) {
+            this.canvas.width = v.videoWidth;
+            this.canvas.height = v.videoHeight;
+          }
+          if (clip.meta.box) this.canvas.dataset.box = JSON.stringify(clip.meta.box);
+          if (clip.meta.ratio !== undefined) this.canvas.dataset.ratio = String(clip.meta.ratio);
         }
-        v.addEventListener("ended", () => this.current === kind && !this.dragging && this.next());
-        v.addEventListener("seeked", () => this.current === kind && this.seeked());
-        if (!this.current) {
+        v.addEventListener("ended", () => this.clips[kind] === mine && this.current === kind && !this.dragging && this.next());
+        v.addEventListener("seeked", () => this.clips[kind] === mine && this.current === kind && this.seeked());
+        if (wasCurrent) {
+          if (this.dragging) {
+            if (kind !== "turn" || !this.scrub(this.lastYaw || 0)) {
+              this.dragging = false;
+              this.want = undefined;
+              this.play(kind);
+            }
+          } else {
+            this.play(kind);
+          }
+        } else if (!this.current) {
           if (kind === this.prefer) {
             clearTimeout(this.startTimer);
             this.play(kind);
@@ -144,6 +181,12 @@
         }
         this.emitState();
       };
+      v.addEventListener("error", () => {
+        if (!this.dead && this.loadGen[kind] === gen) {
+          this.pending.delete(kind);
+          this.emitState();
+        }
+      }, { once: true });
       if (v.readyState >= 2) start();
       else v.addEventListener("loadeddata", start, { once: true });
       v.load();
@@ -230,7 +273,7 @@
       if (!c || c.v.readyState < 2) return;
       const gl = this.gl;
       const shine = this.shineFrom ? (((performance.now() - this.shineFrom) / 1500) % 1) * 1.5 - 0.25 : -1;
-      if (c.v.currentTime === this.drawnAt && this.drawnKind === this.current && shine < 0 && !this.shone) return;
+      if (c.v === this.drawnVideo && c.v.currentTime === this.drawnAt && this.drawnKind === this.current && shine < 0 && !this.shone) return;
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, c.v);
       gl.uniform3f(this.at.key, ...c.meta.key.map((n) => n / 255));
@@ -238,6 +281,7 @@
       gl.uniform1f(this.at.magenta, c.meta.key_name === "magenta" ? 1 : 0);
       gl.uniform1f(this.at.shine, shine);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      this.drawnVideo = c.v;
       this.drawnAt = c.v.currentTime;
       this.drawnKind = this.current;
       this.shone = shine >= 0;
@@ -256,7 +300,10 @@
     scrub(yaw) {
       const c = this.clips.turn;
       if (!c) return false;
+      const t = this.timeFor(c, yaw);
+      if (t === null) return false;
       this.dragging = true;
+      this.lastYaw = yaw;
       if (this.current !== "turn") {
         const before = this.clips[this.current];
         if (before) before.v.pause();
@@ -264,15 +311,15 @@
         this.emitState();
       }
       c.v.pause();
-      this.want = this.timeFor(c, yaw);
+      this.want = t;
       if (!c.v.seeking) this.seek(c);
       return true;
     }
 
     timeFor(c, yaw) {
       const y = ((yaw % 360) + 360) % 360;
-      const path = c.meta.path || [];
-      if (path.length < 3) return (y / 360) * Math.max(0, (c.v.duration || 6) - 0.05);
+      const path = c && c.meta && Array.isArray(c.meta.path) ? c.meta.path : null;
+      if (!path || path.length < 3 || c.meta.ok === false) return null;
       const way = path[path.length - 1][1] > 0 ? 1 : -1;
       const deg = way > 0 ? (360 - y) % 360 : y;
       for (let i = 1; i < path.length; i++) {
@@ -331,6 +378,7 @@
         c.v.load();
       }
       this.clips = {};
+      this.drawnVideo = null;
       this.canvas.remove();
       const lose = this.gl && this.gl.getExtension("WEBGL_lose_context");
       if (lose) lose.loseContext();
@@ -370,6 +418,12 @@
         r.onsuccess = () => {
           const row = r.result;
           if (!row || !row.blob || !row.meta) return resolve(null);
+          if (row.meta.ok === false || row.meta.dressed === false) {
+            st.delete(id);
+            tx.oncomplete = () => resolve(null);
+            tx.onerror = tx.onabort = () => resolve(null);
+            return;
+          }
           row.at = Date.now();
           st.put(row);
           resolve({ url: URL.createObjectURL(row.blob), meta: row.meta });
@@ -383,7 +437,7 @@
 
   async function idbPut(id, blob, meta) {
     const d = await clipDb;
-    if (!d || !blob) return;
+    if (!d || !blob || !meta || meta.ok === false || meta.dressed === false) return;
     try {
       const tx = d.transaction(IDB_STORE, "readwrite");
       const st = tx.objectStore(IDB_STORE);
@@ -405,8 +459,8 @@
 
   async function clearPrivate() {
     for (const [k, set] of [...clips.entries()]) {
-      if (k.includes("me-") || k.includes("live-") || k.includes("imp-")) {
-        for (const c of Object.values(set)) URL.revokeObjectURL(c.url);
+      if (PRIVATE_KEY_RE.test(String(k))) {
+        for (const c of Object.values(set)) deferRevoke(c.url);
         clips.delete(k);
       }
     }
@@ -419,8 +473,7 @@
         const all = st.getAllKeys();
         all.onsuccess = () => {
           for (const id of all.result || []) {
-            const s = String(id);
-            if (s.includes("me-") || s.includes("live-") || s.includes("imp-")) st.delete(id);
+            if (PRIVATE_KEY_RE.test(String(id))) st.delete(id);
           }
         };
         tx.oncomplete = tx.onerror = () => resolve();
@@ -439,21 +492,28 @@
   const jobs = new Map(); // key:kind -> promise
 
   async function request(body) {
+    const { persist: _persist, ...payload } = body || {};
     const res = await fetch("/api/motion", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
     });
     if (res.status === 204) return null;
     if (!res.ok) throw new Error(`motion ${res.status}`);
-    const meta = JSON.parse(res.headers.get("X-Motion"));
+    const rawMeta = res.headers.get("X-Motion");
+    const meta = rawMeta ? JSON.parse(rawMeta) : null;
+    if (!meta || typeof meta !== "object") return null;
     const blob = await res.blob();
     return { url: URL.createObjectURL(blob), blob, meta };
   }
 
   function keep(key, kind, clip, persist = true) {
+    if (!isGoodClip(clip)) {
+      if (clip && clip.url) deferRevoke(clip.url);
+      return null;
+    }
     const set = clips.get(key) || {};
-    if (set[kind] && set[kind].url !== clip.url) URL.revokeObjectURL(set[kind].url);
+    if (set[kind] && set[kind].url !== clip.url) deferRevoke(set[kind].url);
     const stored = { url: clip.url, meta: clip.meta };
     set[kind] = stored;
     clips.delete(key);
@@ -462,52 +522,56 @@
     if (clips.size > KEEP) {
       const [oldest, gone] = clips.entries().next().value;
       clips.delete(oldest);
-      for (const c of Object.values(gone)) URL.revokeObjectURL(c.url);
+      for (const c of Object.values(gone)) deferRevoke(c.url);
     }
     return stored;
   }
 
-  async function filmOne(key, body, kind, isPrivate, wanted, onClip, onPending) {
+  async function filmOne(key, body, kind, isPrivate, wanted, onClip, onPending, persistOpt = true) {
     const have = (clips.get(key) || {})[kind];
-    if (have) {
+    if (isGoodClip(have)) {
       if (wanted()) onClip(kind, have);
       return have;
     }
+    const persist = persistOpt !== false && (!body || body.persist !== false);
+    const reqBody = { ...(body || {}) };
+    delete reqBody.persist;
     const id = `${key}:${kind}`;
     if (onPending) onPending(kind, true);
     try {
       let job = jobs.get(id);
       if (!job) {
-        job = request({ ...body, kind }).then((clip) => {
-          if (clip && clip.meta.dressed !== false) return keep(key, kind, clip, true);
-          if (clip) URL.revokeObjectURL(clip.url);
-          return clip;
-        });
-        jobs.set(id, job);
-        job.catch(() => {}).finally(() => jobs.delete(id));
-      }
-      let clip = await job.catch(() => null);
-      const needsRetry = clip && kind === "turn" && (!clip.meta.ok || clip.meta.dressed === false);
-      if (clip && clip.meta.dressed !== false && wanted()) onClip(kind, clip);
-      if (needsRetry && wanted()) {
-        const retry = await request({ ...body, kind, again: true }).catch(() => null);
-        if (retry) {
-          if (retry.meta.dressed !== false) {
-            const saved = keep(key, kind, retry, true);
-            if (wanted()) onClip(kind, saved);
-            return saved;
+        job = (async () => {
+          const clip = await request({ ...reqBody, kind });
+          if (isGoodClip(clip)) return keep(key, kind, clip, persist);
+          const needsRetry = Boolean(clip && kind === "turn" && (clip.meta.ok === false || clip.meta.dressed === false));
+          if (clip && clip.url) deferRevoke(clip.url);
+          if (needsRetry) {
+            const retry = await request({ ...reqBody, kind, again: true }).catch(() => null);
+            if (isGoodClip(retry)) return keep(key, kind, retry, persist);
+            if (retry && retry.url) deferRevoke(retry.url);
           }
-          URL.revokeObjectURL(retry.url);
-        }
+          return null;
+        })();
+        jobs.set(id, job);
+        job.catch(() => {}).finally(() => {
+          if (jobs.get(id) === job) jobs.delete(id);
+        });
       }
-      return clip;
+      const clip = await job.catch(() => null);
+      if (isGoodClip(clip)) {
+        if (wanted()) onClip(kind, clip);
+        return clip;
+      }
+      return null;
     } finally {
       if (onPending) onPending(kind, false);
     }
   }
 
   /* Loads all cached clips immediately; films missing core clips first, then remaining poses while user stays. */
-  async function ensure(key, { fresh, isPrivate, ...body }, wanted, onClip, onPending, onFilming) {
+  async function ensure(key, { fresh, isPrivate, persist = true, ...body }, wanted, onClip, onPending, onFilming) {
+    const shouldPersist = persist !== false;
     const kinds = body.full_body === false ? ["idle", "side"] : ALL_KINDS;
     const have = clips.get(key) || {};
     const missing = [];
@@ -515,28 +579,29 @@
     let joiningCore = false;
     await Promise.all(
       kinds.map(async (kind) => {
-        if (have[kind]) {
+        if (isGoodClip(have[kind])) {
           if (wanted()) onClip(kind, have[kind]);
           return;
         }
         const local = await idbGet(`${key}:${kind}`);
-        if (local) {
+        if (isGoodClip(local)) {
           const saved = keep(key, kind, local, false);
-          if (wanted()) onClip(kind, saved);
+          if (saved && wanted()) onClip(kind, saved);
           return;
         }
         if (jobs.has(`${key}:${kind}`)) {
           if (CORE_KINDS.includes(kind)) joiningCore = true;
-          joining.push(filmOne(key, body, kind, isPrivate, wanted, onClip, onPending));
+          joining.push(filmOne(key, body, kind, isPrivate, wanted, onClip, onPending, shouldPersist));
           return;
         }
         const hit = await request({ ...body, kind, cached_only: true }).catch(() => null);
-        if (!hit) {
+        if (!isGoodClip(hit)) {
+          if (hit && hit.url) deferRevoke(hit.url);
           missing.push(kind);
           return;
         }
-        const saved = keep(key, kind, hit, true);
-        if (wanted()) onClip(kind, saved);
+        const saved = keep(key, kind, hit, shouldPersist);
+        if (saved && wanted()) onClip(kind, saved);
       })
     );
     if (joiningCore && onFilming && wanted() && !((clips.get(key) || {}).idle || (clips.get(key) || {}).turn)) {
@@ -554,18 +619,18 @@
       if (!fresh) await new Promise((r) => setTimeout(r, DWELL_MS));
       if (!wanted(true)) return;
       if (onFilming && !((clips.get(key) || {}).idle || (clips.get(key) || {}).turn)) onFilming();
-      await Promise.all(missCore.map((k) => filmOne(key, body, k, isPrivate, wanted, onClip, onPending)));
+      await Promise.all(missCore.map((k) => filmOne(key, body, k, isPrivate, wanted, onClip, onPending, shouldPersist)));
     }
     if (missPose.length && wanted(true)) {
       await new Promise((r) => setTimeout(r, POSE_DELAY_MS));
       if (!wanted(true)) return;
-      await Promise.all(missPose.map((k) => filmOne(key, body, k, isPrivate, wanted, onClip, onPending)));
+      await Promise.all(missPose.map((k) => filmOne(key, body, k, isPrivate, wanted, onClip, onPending, shouldPersist)));
     }
     if (joining.length) await Promise.all(joining);
   }
 
-  async function requestPose(key, { fresh: _f, isPrivate, ...body }, kind, wanted, onClip, onPending) {
-    return filmOne(key, body, kind, isPrivate, wanted, onClip, onPending);
+  async function requestPose(key, { fresh: _f, isPrivate, persist = true, ...body }, kind, wanted, onClip, onPending) {
+    return filmOne(key, body, kind, isPrivate, wanted, onClip, onPending, persist !== false);
   }
 
   window.AtelierMotion = {

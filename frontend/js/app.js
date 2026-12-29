@@ -19,10 +19,10 @@
     ["eyewear", /(?:선글라스|안경|고글|\b(?:sunglasses|sunglass|glasses|eyewear)\b)/i],
     ["earrings", /(?:귀걸이|이어링|\b(?:earrings|earring)\b)/i],
     ["wrist", /(?:시계|워치|팔찌|브레이슬릿|뱅글|\b(?:watch|watches|bracelet|bangle)\b)/i],
-    ["waist", /(?:벨트|허리띠|\b(?:belt|belts)\b)/i],
+    ["waist", /(?:벨트(?!백)|허리띠|\b(?:belt(?!\s*bag)|belts)\b)/i],
     [
       "bag",
-      /(?:가방|핸드백|숄더백|버킷백|크로스백|토트백|클러치백|미니백|백팩|파우치|클러치|켈리|버킨|(?:^|[\s/·-])백(?:$|[\s/·-])|\b(?:bag|bags|handbag|tote|clutch|backpack|pouch|kelly|birkin|crossbody|satchel)\b)/i,
+      /(?:가방|핸드백|숄더백|버킷백|크로스백|토트백|클러치백|미니백|벨트백|범백|웨이스트백|호보백|메신저백|에코백|더플백|사첼백|브리프케이스|보스턴백|백팩|파우치|클러치|켈리|버킨|(?:^|[\s/·-])백(?:$|[\s/·-])|\b(?:bag|bags|handbag|tote|clutch|backpack|pouch|kelly|birkin|crossbody|satchel|hobo|messenger|duffel|duffle|briefcase)\b)/i,
     ],
     [
       "headwear",
@@ -47,6 +47,52 @@
     if (!g) return "other";
     if (g.category === "accessory") return inferAccSlot(g);
     return VALID_CATS.has(g.category) ? g.category : "other";
+  }
+  const CONCRETE_BAG_STYLES = new Set(["left_hand", "right_hand", "left_shoulder", "right_shoulder", "crossbody"]);
+  const STYLES_BY_SLOT = {
+    outer: new Set(["auto", "open", "closed", "draped"]),
+    top: new Set(["auto", "tucked", "untucked"]),
+    bag: new Set(["auto", "left_hand", "right_hand", "left_shoulder", "right_shoulder", "crossbody"]),
+  };
+  const isConcreteBagStyle = (s) => typeof s === "string" && CONCRETE_BAG_STYLES.has(s);
+  const isConcreteSlotStyle = (slot, s) =>
+    typeof s === "string" && s !== "auto" && Boolean(STYLES_BY_SLOT[slot] && STYLES_BY_SLOT[slot].has(s));
+  function resolveOppositeStyle(slot, requested, current) {
+    if (slot === "bag") {
+      if (requested === "opposite") {
+        if (current === "left_hand") return "right_hand";
+        if (current === "right_hand") return "left_hand";
+        if (current === "left_shoulder") return "right_shoulder";
+        if (current === "right_shoulder") return "left_shoulder";
+        if (current === "crossbody") return "right_hand";
+        return "";
+      }
+      if (requested === "opposite_hand") {
+        if (typeof current === "string" && current.startsWith("left_")) return "right_hand";
+        if (typeof current === "string" && current.startsWith("right_")) return "left_hand";
+        if (current === "crossbody") return "right_hand";
+        return "";
+      }
+      if (requested === "opposite_shoulder") {
+        if (typeof current === "string" && current.startsWith("left_")) return "right_shoulder";
+        if (typeof current === "string" && current.startsWith("right_")) return "left_shoulder";
+        if (current === "crossbody") return "right_shoulder";
+        return "";
+      }
+      return "";
+    }
+    if (slot === "outer" && requested === "opposite") {
+      if (current === "open") return "closed";
+      if (current === "closed") return "open";
+      if (current === "draped") return "open";
+      return "";
+    }
+    if (slot === "top" && requested === "opposite") {
+      if (current === "tucked") return "untucked";
+      if (current === "untucked") return "tucked";
+      return "";
+    }
+    return "";
   }
   const TURNTABLE_DEGS = [0, 45, 90, 135, 180, 225, 270, 315];
   const TURNTABLE_KEYS = ["45", "315", "90", "270", "180", "135", "225"];
@@ -160,6 +206,7 @@
   const mountedImgs = new Map();
   let holoAbort = null;
   let tryonAbort = null;
+  let dressInFlight = false;
   let renderGen = 0;
   let stopInertia = () => {};
   let extensionOrigin = "";
@@ -276,7 +323,8 @@
     let res;
     try {
       res = await fetch(path, options);
-    } catch {
+    } catch (err) {
+      if (err && err.name === "AbortError") throw err;
       throw new Error("인터넷 연결을 확인해 주세요.");
     }
     const data = await res.json().catch(() => ({}));
@@ -450,6 +498,10 @@
 
   function removeFromCloset(g) {
     if (!g) return;
+    if (pendingWear.length) {
+      pendingWear = pendingWear.filter((item) => item.id !== g.id);
+      if (!pendingWear.length) pendingWearPersonKey = "";
+    }
     if (g.mine) {
       state.mine = state.mine.filter((item) => item.id !== g.id);
       store("mine", state.mine);
@@ -839,6 +891,23 @@
     syncPoseBar("", new Set(), new Set());
   }
 
+  function cutoutHash(str) {
+    const s = typeof str === "string" ? str : "";
+    const len = s.length;
+    if (!len) return "0";
+    let h = 0x811c9dc5;
+    const stride = Math.max(1, Math.floor(len / 2048));
+    for (let i = 0; i < len; i += stride) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    for (let i = Math.max(0, len - 32); i < len; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return `h${len.toString(36)}-${(h >>> 0).toString(36)}`;
+  }
+
   async function startMotion(view, rec) {
     if (!motionOn || view !== frontView() || (live && live.view === view)) return;
     dropLive();
@@ -849,6 +918,7 @@
     entry.player = new Motion.Player(
       (player) => {
         if (live !== entry) return;
+        abortStaleHologram();
         if (rec) rec.moving ??= since(rec);
         frameNode(player.canvas, Number(player.canvas.dataset.ratio), JSON.parse(player.canvas.dataset.box));
         if (state.busy) {
@@ -861,21 +931,41 @@
       (cur, readySet, pendingSet) => { if (live === entry) syncPoseBar(cur, readySet, pendingSet); },
       wantGreet ? "greet" : isBase ? "idle" : rec && rec.action === "take_off" ? "idle" : "turn"
     );
-    if (!entry.player.usable) return;
+    if (!entry.player.usable) {
+      if (view === frontView() && !state.busy) ensureHologramFrames("", true, true);
+      return;
+    }
     live = entry;
     $("holo-rig").append(entry.player.canvas);
     const worn = isBase ? [] : state.worn.filter((g) => g.visible !== false);
     const isPrivate = Boolean((!state.person.id) || worn.some((g) => g.mine));
+    const wornBag = worn.find((g) => garmentSlot(g) === "bag");
+    const bagSide = !isBase && wornBag
+      ? (isConcreteBagStyle(wornBag.style)
+          ? wornBag.style
+          : isConcreteBagStyle(view.bag_side)
+            ? view.bag_side
+            : isConcreteBagStyle(state.look && state.look.bag_side)
+              ? state.look.bag_side
+              : "")
+      : "";
     const body = {
       ...(isBase && view.id ? { person_id: view.id } : { cutout: view.cutout, box: view.box }),
       full_body: state.person.full_body !== false,
       has_outer: worn.some((g) => g.category === "outer"),
       fresh: Boolean((rec && rec.source === "new") || (isBase && view._fresh)),
       isPrivate,
-      required_items: worn.map((g) => ({ name: `${g.brand ? g.brand + " " : ""}${g.name}`.slice(0, 60), category: g.category, slot: garmentSlot(g) })),
+      persist: isBase || view.verified !== false,
+      ...(bagSide ? { bag_side: bagSide } : {}),
+      required_items: worn.map((g) => ({
+        name: `${g.brand ? g.brand + " " : ""}${g.name}`.slice(0, 60),
+        category: g.category,
+        slot: garmentSlot(g),
+        style: g.style || "auto",
+      })),
     };
     if (isBase && view._fresh) delete view._fresh;
-    const key = isBase ? `base:${state.person.key}` : `look:${outfitKey(state.person, state.worn)}`;
+    const key = isBase ? `base:${state.person.key}` : `look:${outfitKey(state.person, state.worn)}:${cutoutHash(view.cutout || "")}`;
     entry.key = key;
     entry.body = body;
     const wanted = (filming) => live === entry && !(filming && state.busy);
@@ -915,13 +1005,18 @@
   /* The new outfit is revealed from head to toe while the old one is hidden along the same line: never two at once. */
   const WIPE = { duration: 460, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "both" };
   async function wipe(leaving, arriving) {
+    const rig = $("holo-rig");
+    for (const stale of rig.querySelectorAll(".leaving")) {
+      if (stale !== leaving) stale.remove();
+    }
     if (!leaving || Motion.reduced.matches || !leaving.isConnected) return;
     leaving.classList.remove("fig", "on");
     leaving.classList.add("leaving");
     const out = leaving.animate([{ clipPath: "inset(0 -20% 0 -20%)" }, { clipPath: "inset(100% -20% 0 -20%)" }], WIPE);
     const into = arriving.animate([{ clipPath: "inset(0 -20% 100% -20%)" }, { clipPath: "inset(0 -20% -5% -20%)" }], WIPE);
     await Promise.all([out.finished, into.finished]).catch(() => {});
-    into.cancel();
+    if (arriving.isConnected && !arriving.classList.contains("leaving")) into.cancel();
+    if (leaving.isConnected) leaving.remove();
   }
 
   /* The chosen garment travels from where it was tapped to the avatar. */
@@ -1005,15 +1100,26 @@
     if (motionOn) {
       const old = live;
       live = null;
+      const snapKey = outfitKey(state.person, state.worn);
       const leaving = oldNodes.find((n) => n.classList.contains("on"));
       oldNodes.forEach((n) => n !== leaving && n.remove());
+      rig.querySelectorAll(".leaving").forEach((n) => n !== leaving && n.remove());
       paintSeamlessFrame();
       if (leaving) leaving.style.opacity = "1";
       if (rec) rec.still ??= since(rec);
       wipe(leaving, frontImg).finally(() => {
         if (leaving) leaving.remove();
         if (old) old.player.destroy();
-        if (gen === renderGen) startMotion(view, rec);
+        if (
+          gen === renderGen &&
+          !state.busy &&
+          !dressInFlight &&
+          view === frontView() &&
+          state.person &&
+          outfitKey(state.person, state.worn) === snapKey
+        ) {
+          startMotion(view, rec);
+        }
       });
       return;
     }
@@ -1156,6 +1262,7 @@
           name: `${g.brand ? g.brand + " " : ""}${g.name}`.slice(0, 60),
           category: g.category,
           slot: garmentSlot(g),
+          style: g.style || "auto",
         }))
       : [];
     const workers = Math.min(3, queue.length);
@@ -1327,7 +1434,7 @@
       ...g,
       slot: newSlot,
       acc_slot: g.category === "accessory" ? newSlot : "",
-      style: g.category === "outer" ? "open" : "auto",
+      style: g.style || (g.category === "outer" ? "open" : "auto"),
       visible: true,
     };
     return [...rest, entry].sort((a, b) => (ORDER[a.category] ?? 9) - (ORDER[b.category] ?? 9));
@@ -1520,31 +1627,47 @@
 
   // A render takes ~15 s, so while the customer talks we draw the likely "take that off" results ahead of time.
   const REMOVALS_AHEAD = 3;
-  const speculative = new Map(); // outfitKey -> promise; dress() joins one already under way
-  let speculativeAbort = null;
+  const speculative = new Map(); // outfitKey -> { promise, ctrl }; dress() detaches & joins one already under way
+  let speculativeBatch = 0;
+  function cancelAllSpeculative() {
+    speculativeBatch++;
+    for (const [k, entry] of [...speculative.entries()]) {
+      speculative.delete(k);
+      try {
+        entry.ctrl.abort();
+      } catch {
+        // Ignore already aborted controller.
+      }
+    }
+  }
   async function prepareRemovals(base, outfit) {
-    const ctrl = new AbortController();
-    speculativeAbort = ctrl;
+    cancelAllSpeculative();
+    const batch = speculativeBatch;
     // Outer layers and accessories come off most often, and nothing is worth drawing for an outfit already left behind.
     const rank = (w) => (["outer", "headwear", "eyewear", "neckwear"].includes(garmentSlot(w)) ? 0 : 1);
     const now = outfitKey(base, outfit);
     await new Promise((r) => setTimeout(r, 1200));
-    if (state.busy || state.person !== base || outfitKey(base, state.worn) !== now) return;
+    if (batch !== speculativeBatch || dressInFlight || state.busy || state.person !== base || outfitKey(base, state.worn) !== now) return;
     for (const g of outfit.filter((w) => w.visible !== false).sort((a, b) => rank(a) - rank(b)).slice(0, REMOVALS_AHEAD)) {
       const rest = outfit.filter((w) => w.id !== g.id);
       const active = rest.filter((w) => w.visible !== false);
       const key = outfitKey(base, rest);
       if (!active.length || rendered.has(key) || speculative.has(key)) continue;
       if (await loadRendered(key)) continue;
-      if (state.busy || state.person !== base || outfitKey(base, state.worn) !== now) return;
-      const job = requestTryOn(base, active, ctrl.signal)
+      if (batch !== speculativeBatch || dressInFlight || state.busy || state.person !== base || outfitKey(base, state.worn) !== now) return;
+      const ctrl = new AbortController();
+      const entry = { promise: null, ctrl };
+      const promise = requestTryOn(base, active, ctrl.signal)
         .then((result) => {
-          if (result.verified !== false) keepRendered(key, result);
+          if (result && result.verified !== false) keepRendered(key, result);
           return result;
         })
-        .finally(() => speculative.delete(key));
-      job.catch(() => {}); // unused guesses may fail silently; dress() handles the ones it joins
-      speculative.set(key, job);
+        .finally(() => {
+          if (speculative.get(key) === entry) speculative.delete(key);
+        });
+      promise.catch(() => {}); // unused guesses may fail silently; dress() handles the ones it joins
+      entry.promise = promise;
+      speculative.set(key, entry);
     }
   }
   const LOOK_DB_NAME = "atelier-looks";
@@ -1592,9 +1715,10 @@
     }
     return result;
   }
+  const PRIVATE_KEY_RE = /(?:^|[:|+])(?:me|live|imp|mine|search|trend)-/;
   async function clearPrivateLooks() {
     for (const k of [...rendered.keys()]) {
-      if (k.includes("me-") || k.includes("live-") || k.includes("imp-")) rendered.delete(k);
+      if (PRIVATE_KEY_RE.test(String(k))) rendered.delete(k);
     }
     const d = await lookDb;
     if (!d) return;
@@ -1605,8 +1729,7 @@
         const keys = st.getAllKeys();
         keys.onsuccess = () => {
           for (const k of keys.result || []) {
-            const s = String(k);
-            if (s.includes("me-") || s.includes("live-") || s.includes("imp-")) st.delete(k);
+            if (PRIVATE_KEY_RE.test(String(k))) st.delete(k);
           }
         };
         tx.oncomplete = tx.onerror = () => resolve();
@@ -1642,6 +1765,39 @@
     });
   }
 
+  function applyResolvedBagSide(base, requestedKey, result) {
+    const side =
+      result && isConcreteBagStyle(result.bag_side)
+        ? result.bag_side
+        : result && result.resolved_styles && isConcreteBagStyle(result.resolved_styles.bag)
+          ? result.resolved_styles.bag
+          : "";
+    if (!side) return false;
+    let styleChanged = false;
+    let touched = false;
+    const nextWorn = state.worn.map((g) => {
+      if (g.visible !== false && garmentSlot(g) === "bag") {
+        if ((g.style || "auto") === "auto") {
+          styleChanged = true;
+          touched = true;
+          return { ...g, style: side, bag_side: side };
+        }
+        if (g.bag_side !== side) {
+          touched = true;
+          return { ...g, bag_side: side };
+        }
+      }
+      return g;
+    });
+    if (touched) state.worn = nextWorn;
+    if (styleChanged && result.verified !== false) {
+      const resolvedKey = outfitKey(base, state.worn);
+      keepRendered(requestedKey, result);
+      if (resolvedKey !== requestedKey) keepRendered(resolvedKey, result);
+    }
+    return styleChanged;
+  }
+
   async function dress(outfit, added) {
     abortStaleHologram();
     if (tryonAbort) {
@@ -1650,12 +1806,14 @@
     }
     const job = ++state.job;
     const base = state.person;
-    // While a render is in flight, "before" must stay the last outfit that was really on screen.
+    // While a render is in flight (including async cache lookup), "before" must stay the last outfit really shown.
+    const wasInFlight = dressInFlight || state.busy;
     const before =
-      state.busy && state.lastShown && state.lastShown.base === base
+      wasInFlight && state.lastShown && state.lastShown.base === base
         ? state.lastShown
         : { base, worn: state.worn, look: state.look, sizeRec: state.sizeRec };
     state.lastShown = before;
+    dressInFlight = true;
     if (before.look && before.look.verified !== false && before.worn.length) {
       keepRendered(outfitKey(base, before.worn), before.look);
     }
@@ -1667,8 +1825,11 @@
 
     const active = outfit.filter((g) => g.visible !== false);
     if (!active.length) {
+      cancelAllSpeculative();
       state.sizeJob++;
+      dressInFlight = false;
       Object.assign(state, { look: null, busy: false, sizeRec: null });
+      state.lastShown = { base, worn: state.worn, look: null, sizeRec: null };
       setSweep(false);
       note("");
       clearChatProgress();
@@ -1676,6 +1837,7 @@
       rec.source = "ready";
       renderPerson(true, rec);
       syncLiveContext();
+      await reconcilePendingAiFits(true, true, job);
       return;
     }
 
@@ -1683,21 +1845,37 @@
     fetchLiveSizeRec(active);
 
     const key = outfitKey(base, outfit);
-    if (speculativeAbort && !speculative.has(key)) speculativeAbort.abort();
+    let joined = null;
+    if (speculative.has(key)) {
+      joined = speculative.get(key);
+      speculative.delete(key);
+    }
+    cancelAllSpeculative();
+    if (joined) tryonAbort = joined.ctrl;
+
     const cachedLook = rendered.has(key) ? rendered.get(key) : await loadRendered(key);
     if (job !== state.job) return;
     if (cachedLook) {
+      if (joined) {
+        if (tryonAbort === joined.ctrl) tryonAbort = null;
+        joined.ctrl.abort();
+        joined = null;
+      }
+      dressInFlight = false;
       Object.assign(state, { look: cachedLook, busy: false });
+      applyResolvedBagSide(base, key, cachedLook);
+      state.lastShown = { base, worn: state.worn, look: state.look, sizeRec: state.sizeRec };
       rec.source = "ready";
       note("");
       await renderPerson(true, rec);
+      if (job !== state.job) return;
       setSweep(false);
       clearChatProgress();
       refresh();
       syncLiveContext();
       ensureHologramFrames("", true);
-      prepareRemovals(base, outfit);
-      tellFitted(true);
+      prepareRemovals(base, state.worn);
+      await reconcilePendingAiFits(true, true, job);
       return;
     }
 
@@ -1705,44 +1883,50 @@
     refresh(added);
     setSweep(true);
     note("입혀보는 중");
-    const ctrl = new AbortController();
+    const ctrl = joined ? joined.ctrl : new AbortController();
     tryonAbort = ctrl;
     try {
       // Quick successive taps end up as one render of the final outfit.
-      if (!speculative.has(key)) await new Promise((r) => setTimeout(r, 250));
-      if (job !== state.job) return;
-      rec.source = speculative.has(key) ? "ahead" : "new";
-      const result = await (speculative.get(key) || requestTryOn(base, active, ctrl.signal, job));
+      if (!joined) await new Promise((r) => setTimeout(r, 250));
+      if (job !== state.job || ctrl.signal.aborted) return;
+      rec.source = joined ? "ahead" : "new";
+      const result = await (joined ? joined.promise : requestTryOn(base, active, ctrl.signal, job));
       if (result.cached) rec.source = "kept";
       rec.attempts = result.attempts;
       if (job !== state.job || ctrl.signal.aborted) return;
       if (tryonAbort === ctrl) tryonAbort = null;
       const verified = result.verified !== false;
+      dressInFlight = false;
+      Object.assign(state, { look: result, busy: false });
       if (verified) {
         keepRendered(key, result);
       }
-      Object.assign(state, { look: result, busy: false });
+      applyResolvedBagSide(base, key, result);
+      state.lastShown = { base, worn: state.worn, look: state.look, sizeRec: state.sizeRec };
       note("");
       await renderPerson(true, rec);
+      if (job !== state.job) return;
       setSweep(false);
       clearChatProgress();
       refresh();
       syncLiveContext();
+      let issueDetail = "";
       if (verified) {
         ensureHologramFrames("", true);
-        prepareRemovals(base, outfit);
+        prepareRemovals(base, state.worn);
       } else {
         const issues = [
           ...(Array.isArray(result.missing_items) ? result.missing_items : []),
           ...(Array.isArray(result.hallucinated_items) ? result.hallucinated_items : []),
         ];
-        const detail = issues.length ? ` (${issues.join(", ")})` : "";
-        toast(`착용 검증을 통과하지 못한 항목이 있습니다${detail}. 다시 시도해 주세요.`);
+        issueDetail = issues.length ? ` (${issues.join(", ")})` : "";
+        toast(`착용 검증을 통과하지 못한 항목이 있습니다${issueDetail}. 다시 시도해 주세요.`);
       }
-      tellFitted(verified);
+      await reconcilePendingAiFits(true, verified, job, issueDetail);
     } catch (err) {
       if (tryonAbort === ctrl) tryonAbort = null;
       if (job !== state.job || ctrl.signal.aborted) return;
+      dressInFlight = false;
       note("");
       state.sizeJob++;
       const validIds = new Set(wardrobe().map((w) => w.id));
@@ -1750,24 +1934,25 @@
       if (safeBeforeWorn.length !== before.worn.length) {
         // Avoid stale visual/state desync when a deleted garment's takeOff failed!
         const fallbackKey = outfitKey(base, safeBeforeWorn);
-        const cachedLook = safeBeforeWorn.length ? rendered.get(fallbackKey) || null : null;
+        const fallbackLook = safeBeforeWorn.length ? rendered.get(fallbackKey) || null : null;
         Object.assign(state, {
-          worn: cachedLook ? safeBeforeWorn : [],
-          look: cachedLook,
+          worn: fallbackLook ? safeBeforeWorn : [],
+          look: fallbackLook,
           sizeRec: null,
           busy: false,
         });
-        if (cachedLook) fetchLiveSizeRec(safeBeforeWorn.filter((g) => g.visible !== false));
+        if (fallbackLook) fetchLiveSizeRec(safeBeforeWorn.filter((g) => g.visible !== false));
       } else {
         Object.assign(state, { worn: before.worn, look: before.look, sizeRec: before.sizeRec, busy: false });
       }
+      state.lastShown = { base, worn: state.worn, look: state.look, sizeRec: state.sizeRec };
       setSweep(false);
       clearChatProgress();
       refresh();
       renderPerson(false);
       syncLiveContext();
-      if (stylist) stylist.send({ type: "fitted", ok: false });
-      toast(err.message);
+      await reconcilePendingAiFits(false, false, job, err && err.message ? err.message : "");
+      toast(err && err.message ? err.message : "처리하지 못했습니다. 다시 시도해 주세요.");
     }
   }
 
@@ -2547,9 +2732,18 @@
 
   function setPerson(p, opts = {}) {
     state.job++;
+    state.sizeJob++;
+    dressInFlight = false;
     abortStaleHologram();
     if (tryonAbort) { tryonAbort.abort(); tryonAbort = null; }
-    if (speculativeAbort) { speculativeAbort.abort(); speculativeAbort = null; }
+    cancelAllSpeculative();
+    dropLive();
+    pendingWear = [];
+    pendingWearPersonKey = "";
+    liveSearching = false;
+    lastBrowsedItems = [];
+    state.lastShown = null;
+    clearChatProgress();
     note("");
     const prev = state.person;
     const isInit = opts.isInit === true;
@@ -2616,6 +2810,7 @@
     renderLooks();
     refresh();
     renderPerson(true);
+    cancelPendingAiFits();
     syncLiveContext();
     if (stylist && !stylist.camStream) sendLook();
     $("models").replaceChildren(
@@ -2713,10 +2908,12 @@
         cutout: targetLook.cutout,
         box: targetLook.box,
         room: roomImage,
-        items: active.map(({ name, brand, category, price, retailer, page }) => ({
+        items: active.map(({ id, name, brand, category, style, price, retailer, page }) => ({
+          id,
           name,
           brand: brand || "",
           category,
+          style: style || "auto",
           price: price || "",
           retailer: retailer || "",
           page: safeHttpUrl(page),
@@ -2757,11 +2954,30 @@
 
   function applyPreset(preset) {
     const model = state.models.find((m) => m.id === preset.model_id);
+    const styleMap = preset.styles && typeof preset.styles === "object" ? preset.styles : {};
     const items = (preset.items || [])
-      .map((id) => state.samples.find((g) => g.id === id))
+      .map((entry) => {
+        if (entry && typeof entry === "object") {
+          const g = state.samples.find((s) => s.id === entry.id);
+          return g ? { g, style: entry.style } : null;
+        }
+        const g = state.samples.find((s) => s.id === entry);
+        return g ? { g, style: styleMap[entry] || g.style } : null;
+      })
       .filter(Boolean)
-      .map((g) => ({ ...g, style: g.category === "outer" ? "open" : "auto", visible: true }));
+      .map(({ g, style }) => {
+        const slot = garmentSlot(g);
+        return {
+          ...g,
+          slot,
+          acc_slot: g.category === "accessory" ? slot : "",
+          style: style || g.style || (g.category === "outer" ? "open" : "auto"),
+          visible: true,
+        };
+      });
     if (!model || !items.length) return;
+    pendingWear = [];
+    pendingWearPersonKey = "";
     if ($("looks-sheet").open) $("looks-sheet").close();
     if (!state.person || state.person.id !== model.id) {
       store("person", { id: model.id });
@@ -2780,7 +2996,8 @@
       nodes.push(
         el("h3", { class: "looks-sec" }, "추천 코디 · 즉시 재생"),
         el("div", { class: "presets" }, ...ordered.map((pr) => {
-          const names = (pr.items || []).map((id) => {
+          const names = (pr.items || []).map((entry) => {
+            const id = typeof entry === "object" && entry ? entry.id : entry;
             const g = state.samples.find((s) => s.id === id);
             return g ? g.name : "";
           }).filter(Boolean).join(" · ");
@@ -2961,13 +3178,18 @@
   /* ---------- live voice & camera stylist (FULL MEMORY + WEATHER + PRODUCT CARDS + RESILIENT MIC) ---------- */
 
   let stylist = null;
+  let ctxSeq = 0;
+  const pendingAiFits = new Map(); // fit_id -> { fit_id, kind, garment_id, slot, target_style, target_ids, started_at }
   const ASKS = [
     "오늘 날씨에 맞는 코트 찾아 입혀줘",
     "지금 착장 가격과 사이즈 알려줘",
   ];
 
   function buildLiveMemoryPayload() {
+    const lookBagSide = (state.look && state.look.bag_side) || "";
+    const concreteLookBagSide = isConcreteBagStyle(lookBagSide) ? lookBagSide : "";
     return {
+      ctx_seq: ++ctxSeq,
       closet: wardrobe().filter(suits).map(({ id, name, brand, category, price, price_checked, retailer }) => ({
         price_checked: price_checked === true,
         id,
@@ -2983,16 +3205,33 @@
       weather: state.weather || {},
       worn: state.worn
         .filter((g) => g.visible !== false)
-        .map((g) => ({
-          id: g.id,
-          slot: garmentSlot(g),
-          name: g.name,
-          brand: g.brand || "",
-          category: g.category,
-          price: g.price || "",
-          price_checked: g.price_checked === true,
-          retailer: g.retailer || "",
-        })),
+        .map((g) => {
+          const slot = garmentSlot(g);
+          const bagSide =
+            slot === "bag"
+              ? (isConcreteBagStyle(g.style)
+                  ? g.style
+                  : isConcreteBagStyle(g.bag_side)
+                    ? g.bag_side
+                    : !state.busy && !dressInFlight
+                      ? concreteLookBagSide
+                      : "")
+              : "";
+          return {
+            id: g.id,
+            slot,
+            style: g.style || "auto",
+            bag_side: bagSide,
+            name: g.name,
+            brand: g.brand || "",
+            category: g.category,
+            price: g.price || "",
+            price_checked: g.price_checked === true,
+            retailer: g.retailer || "",
+          };
+        }),
+      bag_side: !state.busy && !dressInFlight ? lookBagSide : "",
+      current_angle: String(Math.round(((state.yaw || 0) % 360 + 360) % 360)),
       size_rec: state.sizeRec || {},
       has_look: Boolean(state.look && !state.busy),
       saved_looks: state.looks.slice(0, 5).map(({ items, sizeRec }) => ({ items, sizeRec })),
@@ -3120,11 +3359,316 @@
     if (stylist) stylist.syncContext(buildLiveMemoryPayload());
   }
 
-  /* The stylist sees the finished look, comments on it and asks what is next. */
-  async function tellFitted(ok) {
+  function currentBagSide() {
+    const bag = state.worn.find((g) => g.visible !== false && garmentSlot(g) === "bag");
+    if (bag && isConcreteBagStyle(bag.style)) return bag.style;
+    if (state.look && isConcreteBagStyle(state.look.bag_side)) return state.look.bag_side;
+    return "";
+  }
+
+  function currentWornIds() {
+    return state.worn.filter((g) => g.visible !== false).map((g) => g.id);
+  }
+
+  function sendFitted(payload) {
     if (!stylist) return;
-    if (!stylist.camStream) await sendLook();
-    if (stylist) stylist.send({ type: "fitted", ok });
+    const fitId = payload && typeof payload.fit_id === "string" ? payload.fit_id : "";
+    const resolvedIds =
+      payload && Array.isArray(payload.resolved_fit_ids)
+        ? payload.resolved_fit_ids.filter(Boolean)
+        : fitId
+          ? [fitId]
+          : [];
+    stylist.send({
+      type: "fitted",
+      ok: Boolean(payload && payload.ok),
+      fit_id: fitId,
+      resolved_fit_ids: resolvedIds,
+      status: (payload && payload.status) || (payload && payload.ok ? "applied" : "error"),
+      applied_style: (payload && payload.applied_style) || "",
+      slot: (payload && payload.slot) || "",
+      bag_side: payload && payload.bag_side !== undefined ? payload.bag_side : currentBagSide(),
+      worn_ids: currentWornIds(),
+      ctx_seq: ctxSeq,
+      detail: (payload && payload.detail) || "",
+    });
+  }
+
+  /* The stylist sees the finished look, comments on it and asks what is next. */
+  async function tellFitted(payload, job = state.job) {
+    if (!stylist) return;
+    const session = stylist;
+    if (!session.camStream && session.isReady) {
+      await sendLook();
+      if (job !== state.job || stylist !== session) return;
+    }
+    sendFitted(typeof payload === "boolean" ? { ok: payload, status: payload ? "applied" : "error" } : payload);
+  }
+
+  function cancelPendingAiFits() {
+    if (!pendingAiFits.size) return;
+    const entries = [...pendingAiFits.values()];
+    pendingAiFits.clear();
+    if (!stylist) return;
+    for (const pf of entries) {
+      sendFitted({ fit_id: pf.fit_id, ok: false, status: "cancelled", slot: pf.slot || "" });
+    }
+  }
+
+  function evaluatePendingFit(pf, ok, verified, detail) {
+    const activeWorn = state.worn.filter((g) => g.visible !== false);
+    if (!ok) {
+      return { ok: false, status: "error", slot: pf.slot || "", applied_style: "", detail: detail || "" };
+    }
+    if (pf.kind === "adjust_wearing") {
+      const target = pf.garment_id
+        ? activeWorn.find((g) => g.id === pf.garment_id) || null
+        : pf.slot
+          ? activeWorn.find((g) => garmentSlot(g) === pf.slot) || null
+          : null;
+      if (!target) {
+        return { ok: false, status: "removed_by_user", slot: pf.slot || "", applied_style: "", detail: "" };
+      }
+      if (!verified) {
+        return {
+          ok: false,
+          status: "error",
+          slot: pf.slot || garmentSlot(target),
+          applied_style: "",
+          detail: detail || "착용 검증을 통과하지 못했습니다",
+        };
+      }
+      const curStyle = target.style || "auto";
+      if (!pf.target_style || curStyle === pf.target_style) {
+        return {
+          ok: true,
+          status: "applied",
+          slot: pf.slot || garmentSlot(target),
+          applied_style: curStyle,
+          detail: "",
+        };
+      }
+      return { ok: false, status: "cancelled", slot: pf.slot || garmentSlot(target), applied_style: curStyle, detail: "" };
+    }
+    if (pf.kind === "try_on" || pf.kind === "import_and_wear") {
+      const ids =
+        Array.isArray(pf.target_ids) && pf.target_ids.length
+          ? pf.target_ids
+          : pf.garment_id
+            ? [pf.garment_id]
+            : [];
+      const stillWorn = ids.length ? ids.some((id) => activeWorn.some((g) => g.id === id)) : activeWorn.length > 0;
+      if (!stillWorn) {
+        return { ok: false, status: "removed_by_user", slot: pf.slot || "", applied_style: "", detail: "" };
+      }
+      if (!verified) {
+        return {
+          ok: false,
+          status: "error",
+          slot: pf.slot || "",
+          applied_style: "",
+          detail: detail || "착용 검증을 통과하지 못했습니다",
+        };
+      }
+      const first = ids.map((id) => activeWorn.find((g) => g.id === id)).find(Boolean);
+      return {
+        ok: true,
+        status: "applied",
+        slot: pf.slot || (first ? garmentSlot(first) : ""),
+        applied_style: first ? first.style || "auto" : "",
+        detail: "",
+      };
+    }
+    if (pf.kind === "take_off") {
+      const ids = Array.isArray(pf.target_ids) ? pf.target_ids : [];
+      const anyLeft = ids.some((id) => activeWorn.some((g) => g.id === id));
+      if (anyLeft || !verified) {
+        return { ok: false, status: "error", slot: pf.slot || "", applied_style: "", detail: detail || "" };
+      }
+      return { ok: true, status: "applied", slot: pf.slot || "", applied_style: "", detail: "" };
+    }
+    return { ok: Boolean(verified), status: verified ? "applied" : "error", slot: pf.slot || "", applied_style: "", detail: detail || "" };
+  }
+
+  async function reconcilePendingAiFits(ok, verified, job = state.job, detail = "") {
+    if (!pendingAiFits.size) return;
+    if (!stylist) {
+      pendingAiFits.clear();
+      return;
+    }
+    const ready = [...pendingAiFits.values()].filter((pf) => !pf.resolving && !pf.awaiting_batch);
+    if (!ready.length) return;
+    const session = stylist;
+    if (!session.camStream && session.isReady) {
+      await sendLook();
+      if (job !== state.job || stylist !== session) return;
+    }
+    const finalReady = ready.filter((pf) => pendingAiFits.get(pf.fit_id) === pf);
+    if (!finalReady.length) return;
+    const groups = new Map();
+    for (const pf of finalReady) {
+      pendingAiFits.delete(pf.fit_id);
+      const outcome = evaluatePendingFit(pf, ok, verified, detail);
+      const gKey = `${outcome.ok}|${outcome.status}|${outcome.slot}|${outcome.applied_style}`;
+      if (!groups.has(gKey)) {
+        groups.set(gKey, { outcome, fitIds: [pf.fit_id], lastFitId: pf.fit_id });
+      } else {
+        const g = groups.get(gKey);
+        g.fitIds.push(pf.fit_id);
+        g.lastFitId = pf.fit_id;
+      }
+    }
+    for (const g of groups.values()) {
+      sendFitted({
+        fit_id: g.lastFitId,
+        resolved_fit_ids: g.fitIds,
+        ok: g.outcome.ok,
+        status: g.outcome.status,
+        applied_style: g.outcome.applied_style,
+        slot: g.outcome.slot,
+        detail: g.outcome.detail,
+      });
+    }
+  }
+
+  async function handleAdjustWearing(m) {
+    const fitId = typeof m.fit_id === "string" ? m.fit_id.trim() : "";
+    const slot = typeof m.slot === "string" ? m.slot.trim() : "";
+    const rawStyle = typeof m.style === "string" ? m.style.trim() : "";
+    const rawGid = typeof m.garment_id === "string" ? m.garment_id.trim() : "";
+    const resolvedGid = rawGid ? liveIdAlias.get(rawGid) || rawGid : "";
+    const pf = fitId
+      ? {
+          fit_id: fitId,
+          kind: "adjust_wearing",
+          garment_id: resolvedGid,
+          slot,
+          target_style: "",
+          target_ids: resolvedGid ? [resolvedGid] : [],
+          started_at: Date.now(),
+          resolving: true,
+        }
+      : null;
+    if (pf) pendingAiFits.set(fitId, pf);
+
+    const findWornTarget = () => {
+      const active = state.worn.filter((g) => g.visible !== false);
+      if (resolvedGid) {
+        return active.find((g) => g.id === resolvedGid) || null;
+      }
+      if (slot) {
+        return active.find((g) => garmentSlot(g) === slot) || null;
+      }
+      return null;
+    };
+
+    let target = findWornTarget();
+    if (!target) {
+      if (fitId) pendingAiFits.delete(fitId);
+      if (!state.busy) clearChatProgress();
+      if (fitId) sendFitted({ fit_id: fitId, ok: false, status: "not_worn", slot });
+      return;
+    }
+    const targetSlot = slot || garmentSlot(target);
+    if (pf) {
+      pf.garment_id = target.id;
+      pf.slot = targetSlot;
+      pf.target_ids = [target.id];
+    }
+
+    let targetStyle = rawStyle;
+    if (rawStyle === "opposite" || rawStyle === "opposite_hand" || rawStyle === "opposite_shoulder") {
+      const lookFresh = Boolean(!state.busy && !dressInFlight && state.look && state.look.photo);
+      let curStyle = isConcreteSlotStyle(targetSlot, target.style)
+        ? target.style
+        : targetSlot === "outer" && (target.style || "auto") === "auto"
+          ? "open"
+          : targetSlot === "bag" && lookFresh && isConcreteBagStyle(state.look.bag_side)
+            ? state.look.bag_side
+            : "";
+      if (!curStyle && targetSlot === "bag" && lookFresh) {
+        const basePerson = state.person;
+        const lookView = state.look;
+        const initialTargetId = target.id;
+        try {
+          const photoData = await imageUrlToDataUrl(lookView.photo);
+          const det = await postJson("/api/detect-bag-side", { photo: photoData, angle: "0" });
+          if (det && isConcreteBagStyle(det.bag_side)) curStyle = det.bag_side;
+        } catch {
+          // Leave curStyle empty to report honestly below.
+        }
+        if (state.person !== basePerson || (fitId && pendingAiFits.get(fitId) !== pf)) {
+          if (fitId && pendingAiFits.get(fitId) === pf) {
+            pendingAiFits.delete(fitId);
+            sendFitted({ fit_id: fitId, ok: false, status: "cancelled", slot: targetSlot });
+          }
+          return;
+        }
+        target = state.worn.find((g) => g.visible !== false && g.id === initialTargetId) || null;
+        if (!target) {
+          if (fitId) pendingAiFits.delete(fitId);
+          if (!state.busy) clearChatProgress();
+          if (fitId) sendFitted({ fit_id: fitId, ok: false, status: "removed_by_user", slot: targetSlot });
+          return;
+        }
+        if (!curStyle && isConcreteBagStyle(target.style)) curStyle = target.style;
+      }
+      targetStyle = resolveOppositeStyle(targetSlot, rawStyle, curStyle);
+      if (!targetStyle) {
+        if (fitId) pendingAiFits.delete(fitId);
+        if (!state.busy) clearChatProgress();
+        if (fitId) {
+          sendFitted({
+            fit_id: fitId,
+            ok: false,
+            status: "error",
+            slot: targetSlot,
+            detail: "현재 착용 방향을 확인하지 못했습니다",
+          });
+        }
+        return;
+      }
+    }
+
+    if (!isConcreteSlotStyle(targetSlot, targetStyle)) {
+      if (fitId) pendingAiFits.delete(fitId);
+      if (!state.busy) clearChatProgress();
+      if (fitId) {
+        sendFitted({
+          fit_id: fitId,
+          ok: false,
+          status: "error",
+          slot: targetSlot,
+          detail: "지원하지 않는 착용 스타일입니다",
+        });
+      }
+      return;
+    }
+
+    if ((target.style || "auto") === targetStyle) {
+      if (fitId) pendingAiFits.delete(fitId);
+      if (!state.busy) clearChatProgress();
+      if (fitId) {
+        sendFitted({
+          fit_id: fitId,
+          ok: true,
+          status: "unchanged",
+          applied_style: targetStyle,
+          slot: targetSlot,
+        });
+      }
+      return;
+    }
+
+    if (pf) {
+      pf.target_style = targetStyle;
+      pf.garment_id = target.id;
+      pf.slot = targetSlot;
+      pf.resolving = false;
+    }
+    const patched = state.worn.map((g) => (g.id === target.id ? { ...g, style: targetStyle, bag_side: "" } : g));
+    showChatProgress(`${target.name} 착용 방식을 바꾸는 중`);
+    await dress(patched, null);
   }
 
   async function sendLook() {
@@ -3145,6 +3689,7 @@
 
   // Items from one request are worn together, in a single render.
   let pendingWear = [];
+  let pendingWearPersonKey = "";
   let lastBrowsedItems = [];
   const liveIdAlias = new Map();
   function upsertLiveGarment(raw) {
@@ -3179,13 +3724,39 @@
     return g;
   }
   function flushPendingWear() {
+    if (!pendingWear.length) return;
+    if (pendingWearPersonKey && (!state.person || state.person.key !== pendingWearPersonKey)) {
+      pendingWear = [];
+      pendingWearPersonKey = "";
+      return;
+    }
     const items = pendingWear;
     pendingWear = [];
-    if (!items.length) return;
-    const names = items.map((g) => g.name).join(", ");
-    if (items.some(canWear)) showChatProgress(`${names} 입혀보는 중`);
-    else tellFitted(true);
-    wearMany(items);
+    pendingWearPersonKey = "";
+    const batchFitIds = [];
+    for (const [fid, pf] of pendingAiFits.entries()) {
+      if (pf.kind === "import_and_wear") {
+        pf.awaiting_batch = false;
+        batchFitIds.push(fid);
+      }
+    }
+    const wearable = items.filter(canWear);
+    const toWear = wearable.filter((g) => !isWorn(g));
+    if (toWear.length) {
+      const names = toWear.map((g) => g.name).join(", ");
+      showChatProgress(`${names} 입혀보는 중`);
+      wearMany(items);
+      return;
+    }
+    if (items.some((g) => !canWear(g))) toast("신발은 전신 마네킹에서 신어볼 수 있습니다.");
+    clearChatProgress();
+    const status = wearable.length ? "unchanged" : "unwearable";
+    const ok = status === "unchanged";
+    for (const fid of batchFitIds) {
+      const pf = pendingAiFits.get(fid);
+      pendingAiFits.delete(fid);
+      if (pf) sendFitted({ fit_id: fid, ok, status, slot: pf.slot || "" });
+    }
   }
 
   const LEAK_TAGS = "function_calls?|tool_code|tool_call|tool_response|invoke|parameter|thought|thinking|arg_key|arg_value|antml:[a-z_]+|ctrl\\d+";
@@ -3193,8 +3764,8 @@
   const LEAK_CLOSE_RE = new RegExp(`<\\s*/\\s*(?:${LEAK_TAGS}|call(?::[a-z0-9_]+)?)\\s*>`, "gi");
   const LEAK_OPEN_RE = new RegExp(`<\\s*(?:${LEAK_TAGS}|call\\s*:[a-z0-9_]+)\\b[\\s\\S]*$`, "i");
   const LEAK_STUB_RE = /<\s*\/?\s*[a-z_|][a-z0-9_:|.-]*$/i;
-  const LEAK_CALL_RE = /(?:print\s*\(\s*)?(?:default_api\s*\.\s*)?(?:search_and_try_on|browse_items|take_off|wear_from_closet|show_item_info|rotate_avatar|fashion_insight|change_background|save_look|share_look|email_look)\s*\([\s\S]*$/i;
-  const LEAK_JSON_RE = /\{\s*"(?:items|query|slots|garment_ids?|scene|angle|arguments|parameters|function_call|tool_name)"[\s\S]*$/i;
+  const LEAK_CALL_RE = /(?:print\s*\(\s*)?(?:default_api\s*\.\s*)?(?:search_and_try_on|browse_items|take_off|wear_from_closet|adjust_wearing|show_item_info|rotate_avatar|fashion_insight|change_background|save_look|share_look|email_look)\s*\([\s\S]*$/i;
+  const LEAK_JSON_RE = /\{\s*"(?:items|query|slots?|style|garment_ids?|scene|angle|arguments|parameters|function_call|tool_name)"[\s\S]*$/i;
   function stripLeakedMarkup(text) {
     let s = String(text || "");
     for (let i = 0; i < 4; i++) {
@@ -3329,6 +3900,8 @@
     if (stylist) return;
     if (document.body.classList.contains("closet-open")) toggleCloset(false);
     pendingWear = [];
+    pendingWearPersonKey = "";
+    pendingAiFits.clear();
     $("lines").replaceChildren();
     lastLine = null;
     $("live-cam-wrap").hidden = true;
@@ -3354,7 +3927,7 @@
         $("asks").hidden = false;
         updateMicUI(session.micState);
         syncLiveContext();
-        sendLook();
+        return session.camStream ? undefined : sendLook();
       },
       micState: (st) => updateMicUI(st),
       level: (v, source) => {
@@ -3371,13 +3944,47 @@
         } else if (m.type === "turn_complete") {
           lastLine = null;
           if (!liveSearching && !state.busy) clearChatProgress();
+        } else if (m.type === "adjust_wearing") {
+          handleAdjustWearing(m);
         } else if (m.type === "try_on") {
+          const fitId = typeof m.fit_id === "string" ? m.fit_id.trim() : "";
           const targetId = liveIdAlias.get(m.garment_id) || m.garment_id;
           const g = wardrobe().find((x) => x.id === targetId);
-          if (g) {
+          if (!g) {
+            if (!state.busy) clearChatProgress();
+            if (fitId) sendFitted({ fit_id: fitId, ok: false, status: "not_found", detail: String(m.garment_id || "") });
+          } else if (!canWear(g)) {
             appendChatProductCard(g);
-            if (!isWorn(g) && canWear(g)) showChatProgress(`${g.name} 입혀보는 중`);
-            else tellFitted(true);
+            toast("신발·하의 액세서리는 전신 마네킹이나 전신 사진에서 착용해 볼 수 있습니다.");
+            if (!state.busy) clearChatProgress();
+            if (fitId) sendFitted({ fit_id: fitId, ok: false, status: "unwearable", slot: garmentSlot(g) });
+          } else if (isWorn(g)) {
+            appendChatProductCard(g);
+            if (!state.busy) clearChatProgress();
+            if (fitId) {
+              const cur = state.worn.find((w) => w.id === g.id);
+              sendFitted({
+                fit_id: fitId,
+                ok: true,
+                status: "unchanged",
+                slot: garmentSlot(g),
+                applied_style: cur ? cur.style || "auto" : "auto",
+              });
+            }
+          } else {
+            appendChatProductCard(g);
+            if (fitId) {
+              pendingAiFits.set(fitId, {
+                fit_id: fitId,
+                kind: "try_on",
+                garment_id: g.id,
+                slot: garmentSlot(g),
+                target_style: "",
+                target_ids: [g.id],
+                started_at: Date.now(),
+              });
+            }
+            showChatProgress(`${g.name} 입혀보는 중`);
             wear(g);
           }
         } else if (m.type === "item_info") {
@@ -3393,48 +4000,137 @@
             keepInView();
           }
         } else if (m.type === "take_off") {
-          const ids = new Set(Array.isArray(m.garment_ids) ? m.garment_ids : []);
+          const fitId = typeof m.fit_id === "string" ? m.fit_id.trim() : "";
+          const rawIds = Array.isArray(m.garment_ids) ? m.garment_ids : [];
+          const ids = new Set(rawIds.map((id) => liveIdAlias.get(String(id)) || String(id)));
           const off = state.worn.filter((w) => ids.has(w.id));
           if (off.length) {
+            if (fitId) {
+              pendingAiFits.set(fitId, {
+                fit_id: fitId,
+                kind: "take_off",
+                garment_id: off[0].id,
+                slot: garmentSlot(off[0]),
+                target_style: "",
+                target_ids: off.map((w) => w.id),
+                started_at: Date.now(),
+              });
+            }
             const rest = state.worn.filter((w) => !ids.has(w.id));
             if (rest.some((w) => w.visible !== false)) showChatProgress(`${off.map((w) => w.name).join(", ")} 벗기는 중`);
             dress(rest, null);
+          } else if (fitId) {
+            sendFitted({ fit_id: fitId, ok: false, status: "not_worn" });
           }
         } else if (m.type === "search_done") {
-          liveSearching = false;
-          if (pendingWear.length) flushPendingWear();
-          else if (!state.busy) {
-            clearChatProgress();
-            if (!m.found) ensureHologramFrames("", true);
+          if (m.wear !== false) {
+            liveSearching = false;
+            if (pendingWear.length) flushPendingWear();
+            else {
+              for (const [fid, pf] of [...pendingAiFits.entries()]) {
+                if (pf.kind === "import_and_wear" && pf.awaiting_batch) {
+                  pendingAiFits.delete(fid);
+                  sendFitted({ fit_id: fid, ok: false, status: "error", detail: "search incomplete" });
+                }
+              }
+              if (!state.busy) {
+                clearChatProgress();
+                if (!m.found) ensureHologramFrames("", true);
+              }
+            }
+          } else {
+            const hasPendingImport =
+              pendingWear.length > 0 ||
+              [...pendingAiFits.values()].some((pf) => pf.kind === "import_and_wear" && pf.awaiting_batch);
+            if (!hasPendingImport) liveSearching = false;
+            if (!state.busy && !hasPendingImport) {
+              clearChatProgress();
+              if (!m.found) ensureHologramFrames("", true);
+            }
           }
           if (Array.isArray(m.missed) && m.missed.length) toast(`찾지 못한 상품: ${m.missed.join(", ").slice(0, 80)}`);
         } else if (m.type === "notice") {
           toast(String(m.text || "").slice(0, 80));
-        } else if (
-          (m.type === "import_and_wear" || m.type === "browse_item") &&
-          m.garment &&
-          isSafeRasterDataUrl(m.garment.image) &&
-          isSafeRasterDataUrl(m.garment.cutout)
-        ) {
+        } else if (m.type === "import_and_wear" || m.type === "browse_item") {
           const isBrowse = m.type === "browse_item";
-          const g = upsertLiveGarment(m.garment);
-          state.cat = "all";
-          state.focus = 0;
-          renderCats();
-          renderWardrobe();
-          syncLiveContext();
-          appendChatProductCard(g, { browseOnly: isBrowse });
-          if (isBrowse) {
-            if (!lastBrowsedItems.some((x) => x.id === g.id)) lastBrowsedItems.push(g);
-            if (!(m.remaining > 0)) {
-              liveSearching = false;
-              if (!state.busy) clearChatProgress();
+          const fitId = !isBrowse && typeof m.fit_id === "string" ? m.fit_id.trim() : "";
+          const validGarment = Boolean(
+            m.garment &&
+              isSafeRasterDataUrl(m.garment.image) &&
+              isSafeRasterDataUrl(m.garment.cutout)
+          );
+          if (!validGarment) {
+            if (!isBrowse) {
+              if (m.remaining > 0) {
+                if (fitId && !pendingAiFits.has(fitId)) {
+                  pendingAiFits.set(fitId, {
+                    fit_id: fitId,
+                    kind: "import_and_wear",
+                    garment_id: "",
+                    slot: "",
+                    target_style: "",
+                    target_ids: [],
+                    awaiting_batch: true,
+                    started_at: Date.now(),
+                  });
+                }
+              } else {
+                liveSearching = false;
+                if (pendingWear.length) {
+                  flushPendingWear();
+                } else {
+                  if (!state.busy) clearChatProgress();
+                  if (fitId) {
+                    const existing = pendingAiFits.get(fitId);
+                    if (!existing || !existing.target_ids.length) {
+                      pendingAiFits.delete(fitId);
+                      sendFitted({ fit_id: fitId, ok: false, status: "error", detail: "invalid garment image" });
+                    }
+                  }
+                }
+              }
             }
           } else {
-            pendingWear.push(g);
-            if (!(m.remaining > 0)) {
-              liveSearching = false;
-              flushPendingWear();
+            const g = upsertLiveGarment(m.garment);
+            state.cat = "all";
+            state.focus = 0;
+            renderCats();
+            renderWardrobe();
+            syncLiveContext();
+            appendChatProductCard(g, { browseOnly: isBrowse });
+            if (isBrowse) {
+              if (!lastBrowsedItems.some((x) => x.id === g.id)) lastBrowsedItems.push(g);
+              if (!(m.remaining > 0)) {
+                liveSearching = false;
+                if (!state.busy) clearChatProgress();
+              }
+            } else {
+              if (fitId) {
+                const prev = pendingAiFits.get(fitId);
+                if (prev) {
+                  if (!prev.garment_id) prev.garment_id = g.id;
+                  if (!prev.slot) prev.slot = garmentSlot(g);
+                  if (!prev.target_ids.includes(g.id)) prev.target_ids.push(g.id);
+                  prev.awaiting_batch = m.remaining > 0;
+                } else {
+                  pendingAiFits.set(fitId, {
+                    fit_id: fitId,
+                    kind: "import_and_wear",
+                    garment_id: g.id,
+                    slot: garmentSlot(g),
+                    target_ids: [g.id],
+                    target_style: "",
+                    started_at: Date.now(),
+                    awaiting_batch: m.remaining > 0,
+                  });
+                }
+              }
+              pendingWearPersonKey = state.person ? state.person.key : "";
+              pendingWear.push(g);
+              if (!(m.remaining > 0)) {
+                liveSearching = false;
+                flushPendingWear();
+              }
             }
           }
         } else if (m.type === "status") {
@@ -3442,7 +4138,7 @@
             if (!liveSearching) {
               // Give the search every bit of model capacity; angles of the old outfit are about to be stale anyway.
               abortStaleHologram();
-              if (speculativeAbort) speculativeAbort.abort();
+              cancelAllSpeculative();
               if (String(m.text).includes("후보")) lastBrowsedItems = [];
             }
             liveSearching = true;
@@ -3488,7 +4184,13 @@
       end: () => {
         if (stylist !== session) return;
         stylist = null;
-        flushPendingWear();
+        pendingAiFits.clear();
+        if (pendingWear.length && (!pendingWearPersonKey || (state.person && state.person.key === pendingWearPersonKey))) {
+          flushPendingWear();
+        } else {
+          pendingWear = [];
+          pendingWearPersonKey = "";
+        }
         if (!state.busy) clearChatProgress();
         $("live-cam-video").srcObject = null;
         $("live-cam-wrap").hidden = true;
@@ -3512,7 +4214,13 @@
   function closeVoice() {
     const s = stylist;
     stylist = null;
-    flushPendingWear();
+    pendingAiFits.clear();
+    if (pendingWear.length && (!pendingWearPersonKey || (state.person && state.person.key === pendingWearPersonKey))) {
+      flushPendingWear();
+    } else {
+      pendingWear = [];
+      pendingWearPersonKey = "";
+    }
     clearChatProgress();
     if (s) s.stop();
     $("live-cam-video").srcObject = null;

@@ -29,7 +29,7 @@ import httpx
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from backend.config import BASE_DIR, MOTION_CACHE_BUCKET, MOTION_MODEL, MOTION_RESOLUTION
+from backend.config import BASE_DIR, MOTION_CACHE_BUCKET, MOTION_MODEL, MOTION_RESOLUTION, STYLES_BY_SLOT
 from backend.services import imaging
 from backend.services.auth import get_credentials, make_gemini_media_client
 
@@ -44,6 +44,17 @@ KINDS: dict[str, int] = {"idle": 4, "turn": 6, "walk": 4, "glance": 4, "side": 4
 CORE_KINDS: tuple[str, ...] = ("idle", "turn")
 POSE_KINDS: tuple[str, ...] = ("walk", "glance", "side")
 VERSION = "m2"  # keep unchanged so existing verified try-on/idle/turn cache entries stay reusable
+_CONCRETE_BAG_STYLES = frozenset(s for s in STYLES_BY_SLOT["bag"] if s != "auto")
+
+
+def _bag_front_phrase(bag_side: str) -> str:
+    return {
+        "left_hand": "in the wearer's anatomical LEFT hand (viewer's RIGHT side in the starting front frame #0)",
+        "right_hand": "in the wearer's anatomical RIGHT hand (viewer's LEFT side in the starting front frame #0)",
+        "left_shoulder": "over the wearer's anatomical LEFT shoulder (viewer's RIGHT side in the starting front frame #0)",
+        "right_shoulder": "over the wearer's anatomical RIGHT shoulder (viewer's LEFT side in the starting front frame #0)",
+        "crossbody": "worn diagonally crossbody across the torso exactly as in the starting front frame #0",
+    }.get(bag_side, "on the exact same anatomical hand/shoulder as in the starting front frame #0")
 
 # ---------------------------------------------------------------- key colour
 
@@ -175,49 +186,63 @@ _LOCK = (
     "Perfectly flat, uniform {key} background in every frame: no floor, no shadow, no gradient, no reflection. "
     "One continuous shot, no cuts, no speech, no music, no text. "
     "Face, hair, body proportions and every piece of clothing and accessory stay exactly as in the image. "
+    "If the person carries or wears any bag, keep it on the EXACT SAME anatomical hand or shoulder as frame #0 throughout every single frame: "
+    "NEVER switch hands or shoulders, NEVER drop, vanish, or duplicate the bag, NEVER mirror the person, and rest only the FREE (empty) hand on the hip or pocket. "
     "The last frame is identical to the first frame."
 )
 _PROMPTS: dict[str, str] = {
     "idle": (
         "The person in the image stands relaxed and alive, like a model waiting between shots: gentle breathing, a slow "
         "weight shift from one hip to the other, a slight natural sway of the shoulders and arms and one soft blink. "
+        "Keep any carried or worn bag in the exact same anatomical hand or shoulder as frame #0 without switching hands or dropping it. "
         "Feet stay planted, eyes to camera, mouth closed, calm expression. They then settle back into the starting pose."
     ),
     "turn": (
         "The person in the image makes exactly ONE full 360 degree turn on the spot with small steps, always rotating in the "
         "SAME direction at an even pace and NEVER turning back. In order the camera sees: 0s the front; 1.5s their profile "
         "with the nose pointing to the LEFT edge of the frame; 3s their back, face hidden; 4.5s their OTHER profile with the "
-        "nose pointing to the RIGHT edge of the frame; 6s the front again in the starting pose. Arms relaxed at the sides."
+        "nose pointing to the RIGHT edge of the frame; 6s the front again in the starting pose. Arms relaxed at the sides. "
+        "Keep any bag strictly attached to the exact same anatomical hand or shoulder as frame #0 through the entire 360-degree turn "
+        "(never swap hands while rotating past the back, never drop or duplicate the bag)."
     ),
     "walk": (
         "The person in the image performs a poised, subtle runway lookbook step on the spot: takes one small graceful step "
         "slightly forward with one foot, shifts weight smoothly so the fabric and coat or dress hem drape and sway naturally, "
-        "holds a confident warm slight smile with shoulders relaxed (keeping any handbag held naturally), then steps smoothly "
-        "back into the exact starting pose. Stay at the same horizontal center and camera distance without leaving the frame."
+        "holds a confident warm slight smile with shoulders relaxed (keeping any handbag strictly in the exact same anatomical "
+        "hand or shoulder as frame #0, never switching hands or dropping it, using only the free empty hand for balance), "
+        "then steps smoothly back into the exact starting pose. Stay at the same horizontal center and camera distance without leaving the frame."
     ),
     "glance": (
         "The person in the image strikes a chic over-the-shoulder back-glance fashion lookbook pose: smoothly turns the body "
         "about 155 degrees away from the camera to clearly show the back of the outfit from head to toe, pauses gracefully "
         "for a beat while turning only the head back over the right shoulder to look warmly toward the camera with a calm "
-        "confident expression (one hand resting lightly near the hip or relaxed at the side, keeping any handbag held), "
+        "confident expression (resting only the FREE, empty hand lightly near the hip or relaxed at the side, while keeping any "
+        "handbag strictly in the exact same anatomical hand or shoulder as frame #0 — never switching hands), "
         "then smoothly turns back around to face the camera in the exact starting pose."
     ),
     "side": (
         "The person in the image strikes a crisp fashion editorial side-silhouette pose: smoothly angles the body into an "
-        "80-degree side profile showing the clean line and drape of the outfit from head to toe, subtly rests the outer hand "
-        "relaxed at the hip or pocket edge while keeping any carried bag natural, glances softly toward the camera with a "
-        "poised expression for a brief beat, then smoothly rotates back to the exact front starting pose."
+        "80-degree side profile showing the clean line and drape of the outfit from head to toe, subtly rests only the FREE "
+        "(empty) hand relaxed at the hip or pocket edge while keeping any carried bag strictly in the exact same anatomical "
+        "hand or shoulder as frame #0 (never switching hands or putting the bag hand on the hip/pocket), glances softly toward "
+        "the camera with a poised expression for a brief beat, then smoothly rotates back to the exact front starting pose."
     ),
 }
 
 
-def _generate(frame: Image.Image, kind: str, key_name: str) -> bytes:
+def _generate(frame: Image.Image, kind: str, key_name: str, bag_side: str = "") -> bytes:
     client = make_gemini_media_client()
     if client is None:
         raise RuntimeError("Gemini API key is not available")
     raw = imaging.to_jpeg(frame, 96)
     image = {"type": "image", "data": base64.b64encode(raw).decode("ascii"), "mime_type": "image/jpeg"}
     prompt = _PROMPTS[kind] + _LOCK.format(key=KEY_TEXT[key_name])
+    if bag_side in _CONCRETE_BAG_STYLES:
+        prompt += (
+            f" BAG ANATOMICAL LOCK: The bag starts {_bag_front_phrase(bag_side)}. "
+            "It MUST stay on that exact same anatomical hand/shoulder in every frame and never switch to the opposite side "
+            "(when viewed from behind at 180 degrees, wearer's anatomical left is viewer's LEFT and wearer's anatomical right is viewer's RIGHT)."
+        )
     fmt: dict[str, Any] = {"type": "video", "aspect_ratio": "9:16", "duration": f"{KINDS[kind]}s"}
     if MOTION_RESOLUTION != "720p":
         fmt["resolution"] = MOTION_RESOLUTION
@@ -260,6 +285,8 @@ def _finish(raw: bytes, kind: str, fps: int = 4) -> tuple[bytes, list[Image.Imag
                 "-an",
                 "-c:v",
                 "libx264",
+                "-threads",
+                "2",
                 "-preset",
                 "veryfast",
                 "-crf",
@@ -362,24 +389,163 @@ def read_turn(facing: list[str], step: float) -> tuple[bool, list[list[float]]]:
     return True, out
 
 
-def _check_turn(frames: list[Image.Image], step: float, ask: Callable[..., Any]) -> tuple[bool, list[list[float]]]:
+def check_bag_side_sequence(
+    rows: list[Any],
+    facing_override: list[str] | None = None,
+    bag_side: str = "",
+) -> bool:
+    """Deterministically verify a bag stays on the same anatomical side using viewer-side codes + facing.
+
+    Each row is `(bag_img_side, facing)`, `{"bag_img_side": ..., "facing": ...}`, or a bare `bag_img_side`
+    string when `facing_override` supplies per-frame facing codes.
+    `bag_img_side` is strictly VIEWER image side: L (viewer left), R (viewer right), C (center),
+    N (none/occluded), 2 (two/duplicated bags). Only unambiguous F (front) and B (back) frames are
+    enforced; side/three-quarter frames and C/N are ignored to avoid false rejections.
+    """
+    parsed: list[tuple[str, str]] = []
+    for idx, row in enumerate(rows):
+        if isinstance(row, dict):
+            raw_s = row.get("bag_img_side")
+            raw_f = row.get("facing")
+        elif isinstance(row, (tuple, list)):
+            raw_s = row[0] if len(row) >= 1 else ""
+            raw_f = row[1] if len(row) >= 2 else ""
+        else:
+            raw_s = row
+            raw_f = ""
+        if facing_override is not None and idx < len(facing_override):
+            raw_f = facing_override[idx]
+        side = str(raw_s or "").strip().upper()
+        fac = str(raw_f or "").strip().upper()
+        if side == "2":
+            return False
+        parsed.append((side, fac))
+
+    bs = (bag_side or "").strip().lower()
+    if bs == "crossbody":
+        return True
+    want_anat = ""
+    if bs.startswith("left_"):
+        want_anat = "left"
+    elif bs.startswith("right_"):
+        want_anat = "right"
+
+    for side, fac in parsed:
+        if side not in ("L", "R") or fac not in ("F", "B"):
+            continue
+        if not want_anat:
+            want_anat = ("left" if side == "R" else "right") if fac == "F" else ("left" if side == "L" else "right")
+            continue
+        expected_viewer = ("R" if want_anat == "left" else "L") if fac == "F" else ("L" if want_anat == "left" else "R")
+        if side != expected_viewer:
+            return False
+    return True
+
+
+def _check_turn(
+    frames: list[Image.Image],
+    step: float,
+    ask: Callable[..., Any],
+    has_bag: bool = False,
+    bag_side: str = "",
+    ref_frame: Image.Image | None = None,
+) -> tuple[bool, list[list[float]], list[str]]:
+    bs = (bag_side or "").strip().lower()
+    use_ref = bool(has_bag and ref_frame is not None and bs not in _CONCRETE_BAG_STYLES)
+    sheet_frames = [ref_frame, *frames] if use_ref and ref_frame is not None else list(frames)
+    n_sheet = len(sheet_frames)
+    bag_note = ""
+    json_spec = f'{{"facing": [exactly {n_sheet} codes]}}'
+    if has_bag:
+        bag_note = (
+            " Also report `bag_img_side` for EVERY frame strictly in VIEWER IMAGE coordinates (do NOT mentally mirror to the person's left/right!): "
+            "L = bag is on the LEFT half of the image (left of the person's torso center); "
+            "R = bag is on the RIGHT half of the image (right of the person's torso center); "
+            "C = bag is directly centered in front of or behind the torso; "
+            "N = no bag visible / occluded; "
+            "2 = two/duplicated bags visible in the same frame."
+        )
+        json_spec = f'{{"facing": [exactly {n_sheet} codes], "bag_img_side": [exactly {n_sheet} codes of L|R|C|N|2]}}'
+    ref_note = " Note: #0 is the reference starting front image, followed by the consecutive video frames." if use_ref else ""
     prompt = (
-        f"The picture is a contact sheet of {len(frames)} consecutive video frames of one person, numbered #0 to #{len(frames) - 1} "
-        "(left to right, then top to bottom). For EVERY frame say where the person's NOSE points as seen in the image. Codes: "
+        f"The picture is a contact sheet of {n_sheet} frames of one person, numbered #0 to #{n_sheet - 1} "
+        f"(left to right, then top to bottom).{ref_note} For EVERY frame say where the person's NOSE points as seen in the image. Codes: "
         "F = to the camera; FL = three-quarter front, nose towards the LEFT edge of the image; L = exact profile, nose to the LEFT edge; "
         "BL = mostly back, a little of the left-pointing face visible; B = back of the head, no face; BR = mostly back, a little of the "
         "right-pointing face visible; R = exact profile, nose to the RIGHT edge; FR = three-quarter front, nose towards the RIGHT edge. "
-        f'Judge each frame on its own; do not assume a pattern. Return JSON only: {{"facing": [exactly {len(frames)} codes]}}'
+        f"Judge each frame on its own; do not assume a pattern.{bag_note} Return JSON only: {json_spec}"
     )
     try:
-        data, _, _ = ask([imaging_part(_sheet(frames)), prompt], fast=True, json_mode=True)
-        facing = data.get("facing")
-        ok, path = read_turn(facing if isinstance(facing, list) else [], step)
-        logger.info("turn check ok=%s facing=%s", ok, facing)
-        return ok, path
+        data, _, _ = ask([imaging_part(_sheet(sheet_frames)), prompt], fast=True, json_mode=True)
+        raw_facing = data.get("facing") if isinstance(data, dict) else None
+        all_facing = [str(x).strip().upper() for x in raw_facing] if isinstance(raw_facing, list) else []
+        facing_list = all_facing[1:] if (use_ref and len(all_facing) == len(frames) + 1) else all_facing
+        ok, path = read_turn(facing_list, step)
+        bag_ok = True
+        if has_bag and isinstance(data, dict):
+            raw_sides = data.get("bag_img_side")
+            if isinstance(raw_sides, list) and raw_sides:
+                override = ["F", *facing_list] if (use_ref and len(raw_sides) == len(facing_list) + 1) else facing_list
+                if any(str(x or "").strip() == "2" for x in raw_sides):
+                    bag_ok = False
+                elif len(raw_sides) == len(override):
+                    bag_ok = check_bag_side_sequence(raw_sides, facing_override=override, bag_side=bs)
+                else:
+                    logger.warning(
+                        "turn check bag_img_side length mismatch (%d vs %d); skipping positional pairing",
+                        len(raw_sides),
+                        len(override),
+                    )
+            if not bag_ok:
+                ok = False
+                path = []
+        logger.info("turn check ok=%s bag_ok=%s facing=%s", ok, bag_ok, facing_list)
+        return ok, path, facing_list
     except Exception as exc:
         logger.warning("turn check failed: %s", str(exc)[:160])
-        return False, []
+        return False, [], []
+
+
+def _check_bag_consistency(
+    frames: list[Image.Image],
+    bag_side: str,
+    ask: Callable[..., Any],
+    ref_frame: Image.Image | None = None,
+) -> bool:
+    """Check up to 6 evenly sampled frames (plus optional ref_frame #0) using deterministic viewer-side codes."""
+    bs = (bag_side or "").strip().lower()
+    if not frames or bs == "crossbody":
+        return True
+    if len(frames) <= 6:
+        video_sampled = list(frames)
+    else:
+        idxs = sorted({round(i * (len(frames) - 1) / 5) for i in range(6)})
+        video_sampled = [frames[i] for i in idxs]
+    sampled = [ref_frame, *video_sampled] if ref_frame is not None else video_sampled
+    n_s = len(sampled)
+    ref_note = " #0 is the reference starting front still; #1 onward are evenly sampled frames from the video." if ref_frame is not None else ""
+    prompt = (
+        f"This contact sheet shows {n_s} frames of one person (#0 to #{n_s - 1}, left to right, top to bottom).{ref_note} "
+        "For EVERY frame, report strictly what you see WITHOUT mentally mirroring left/right:\n"
+        "- bag_img_side: L = bag is on the VIEWER'S LEFT half of the image (left of the person's torso center); "
+        "R = bag is on the VIEWER'S RIGHT half of the image (right of the person's torso center); "
+        "C = bag is directly centered over the torso; N = no bag visible or occluded; 2 = two/duplicated bags visible.\n"
+        "- facing: F = clearly facing toward camera (front); B = clearly facing away from camera (back of head); "
+        "S = side profile or angled turn where front/back is ambiguous.\n"
+        f'Return JSON only: {{"frames": [exactly {n_s} objects of {{"bag_img_side": "L|R|C|N|2", "facing": "F|B|S"}}]}}'
+    )
+    try:
+        data, _, _ = ask([imaging_part(_sheet(sampled, cols=min(4, n_s))), prompt], fast=True, json_mode=True)
+        rows = data.get("frames") if isinstance(data, dict) else None
+        if not isinstance(rows, list) or not rows:
+            return True
+        ok = check_bag_side_sequence(rows, facing_override=["F"] if ref_frame is not None else None, bag_side=bs)
+        if not ok:
+            logger.info("bag consistency check FAILED expected=%s rows=%s", bs, rows)
+        return ok
+    except Exception as exc:
+        logger.warning("bag consistency check skipped on error: %s", str(exc)[:160])
+        return True
 
 
 def imaging_part(img: Image.Image) -> Any:
@@ -395,24 +561,35 @@ def make_clip(
     cut_off: bool,
     ask: Callable[..., Any],
     verify: Callable[[Image.Image, str], bool] | None = None,
+    has_bag: bool = False,
+    bag_side: str = "",
 ) -> dict[str, Any]:
     """One finished clip plus what the player needs to know about it."""
     t0 = time.monotonic()
+    concrete_bag = bag_side if bag_side in _CONCRETE_BAG_STYLES else ""
     key_name = pick_key([rgba])
     frame, placed = start_frame(rgba, box, key_name, cut_off)
-    raw = _generate(frame, kind, key_name)
+    raw = _generate(frame, kind, key_name, bag_side=concrete_bag)
     t1 = time.monotonic()
     step = 0.25 if kind == "turn" else 0.5
     video, frames = _finish(raw, kind, round(1 / step))
     t2 = time.monotonic()
     path: list[list[float]] = []
+    facing: list[str] = []
     ok = True
     if kind == "turn":
-        ok, path = _check_turn(frames, step, ask)
-    # Idle/walk/side/glance stay tightly anchored to the already QA-verified still; check the unseen back view on turn.
-    dressed = True if kind != "turn" or not verify or not ok else verify(frames[len(frames) // 2], "180")
+        ok, path, facing = _check_turn(frames, step, ask, has_bag=bool(has_bag), bag_side=concrete_bag, ref_frame=frame)
+    elif has_bag and concrete_bag != "crossbody":
+        if not _check_bag_consistency(frames, concrete_bag, ask, ref_frame=frame):
+            ok = False
+    rear_idx = len(frames) // 2
+    if facing:
+        back_idxs = [i for i, code in enumerate(facing) if code == "B" and i < len(frames)]
+        if back_idxs:
+            rear_idx = back_idxs[len(back_idxs) // 2]
+    dressed = True if kind != "turn" or not verify or not ok or not frames else verify(frames[rear_idx], "180")
     logger.info(
-        "clip %s key=%s gen=%.1fs encode=%.1fs check=%.1fs ok=%s dressed=%s",
+        "clip %s key=%s gen=%.1fs encode=%.1fs check=%.1fs ok=%s dressed=%s has_bag=%s bag_side=%s",
         kind,
         key_name,
         t1 - t0,
@@ -420,6 +597,8 @@ def make_clip(
         time.monotonic() - t2,
         ok,
         dressed,
+        bool(has_bag),
+        concrete_bag,
     )
     return {
         "video": video,
@@ -526,6 +705,10 @@ class ResultCache:
         self._mem: OrderedDict[str, tuple[bytes, dict[str, Any]]] = OrderedDict()
         self._busy: dict[str, Future] = {}
         self._lock = threading.Lock()
+        self._disk_locks: dict[str, threading.Lock] = {}
+        self._upload_locks: dict[str, threading.Lock] = {}
+        self._key_seq: dict[str, int] = {}
+        self._key_inflight: dict[str, int] = {}
         self._upload_pool = ThreadPoolExecutor(4, thread_name_prefix="gcs-up") if self._gcs else None
         self._remote_keys: set[str] | None = None  # populated after initial hydrate listing
 
@@ -553,14 +736,27 @@ class ResultCache:
 
         def pull(k: str) -> bool:
             assert self._gcs is not None
-            meta_b = self._gcs.get(f"{k}.json")
-            if meta_b is None:
-                return False
-            body_b = self._gcs.get(f"{k}.bin")
-            if body_b is None:
-                return False
-            self._write_disk(k, body_b, meta_b)
-            return True
+            with self._lock:
+                if k in self._mem:
+                    return False
+                dlock = self._disk_locks.setdefault(k, threading.Lock())
+                seq_before = self._key_seq.get(k, 0)
+                self._key_inflight[k] = self._key_inflight.get(k, 0) + 1
+            try:
+                meta_b = self._gcs.get(f"{k}.json")
+                if meta_b is None:
+                    return False
+                body_b = self._gcs.get(f"{k}.bin")
+                if body_b is None:
+                    return False
+                with dlock:
+                    with self._lock:
+                        if k in self._mem or self._key_seq.get(k, 0) != seq_before:
+                            return False
+                    self._write_disk(k, body_b, meta_b)
+                return True
+            finally:
+                self._release_key_ref(k)
 
         ok = 0
         with ThreadPoolExecutor(10, thread_name_prefix="gcs-dl") as pool:
@@ -578,6 +774,14 @@ class ResultCache:
         mtmp.write_bytes(meta_bytes)
         mtmp.replace(self._folder / f"{key}.json")
 
+    def _remember_locked(self, key: str, hit: tuple[bytes, dict[str, Any]]) -> None:
+        old = self._mem.pop(key, None)
+        self._size += len(hit[0]) - (len(old[0]) if old else 0)
+        self._mem[key] = hit
+        while self._size > self._max and len(self._mem) > 1:
+            _, dropped = self._mem.popitem(last=False)
+            self._size -= len(dropped[0])
+
     def get(self, key: str) -> tuple[bytes, dict[str, Any]] | None:
         with self._lock:
             hit = self._mem.get(key)
@@ -585,41 +789,115 @@ class ResultCache:
                 self._mem.move_to_end(key)
                 return hit
             remote_keys = self._remote_keys
-        meta_file, body_file = self._folder / f"{key}.json", self._folder / f"{key}.bin"
+            dlock = self._disk_locks.setdefault(key, threading.Lock())
+            seq_before = self._key_seq.get(key, 0)
+            self._key_inflight[key] = self._key_inflight.get(key, 0) + 1
         try:
-            hit = (body_file.read_bytes(), json.loads(meta_file.read_text(encoding="utf-8")))
-            self._remember(key, hit)
-            return hit
-        except (OSError, ValueError):
-            pass
-        if self._gcs and (remote_keys is None or key in remote_keys):
-            meta_b = self._gcs.get(f"{key}.json")
-            if meta_b is not None:
-                body_b = self._gcs.get(f"{key}.bin")
-                if body_b is not None:
-                    try:
-                        meta = json.loads(meta_b.decode("utf-8"))
-                    except ValueError:
-                        return None
-                    self._write_disk(key, body_b, meta_b)
-                    hit = (body_b, meta)
-                    self._remember(key, hit)
-                    return hit
-        return None
+            meta_file, body_file = self._folder / f"{key}.json", self._folder / f"{key}.bin"
+            disk_hit: tuple[bytes, dict[str, Any]] | None = None
+            with dlock:
+                try:
+                    disk_hit = (body_file.read_bytes(), json.loads(meta_file.read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    disk_hit = None
+            if disk_hit is not None:
+                with self._lock:
+                    cur = self._mem.get(key)
+                    if cur is not None:
+                        self._mem.move_to_end(key)
+                        return cur
+                    if self._key_seq.get(key, 0) == seq_before:
+                        self._remember_locked(key, disk_hit)
+                return disk_hit
+            if self._gcs and (remote_keys is None or key in remote_keys):
+                meta_b = self._gcs.get(f"{key}.json")
+                if meta_b is not None:
+                    body_b = self._gcs.get(f"{key}.bin")
+                    if body_b is not None:
+                        try:
+                            meta = json.loads(meta_b.decode("utf-8"))
+                        except ValueError:
+                            return None
+                        hit = (body_b, meta)
+                        with dlock:
+                            with self._lock:
+                                cur = self._mem.get(key)
+                                if cur is not None:
+                                    self._mem.move_to_end(key)
+                                    return cur
+                                if self._key_seq.get(key, 0) != seq_before:
+                                    return None
+                            self._write_disk(key, body_b, meta_b)
+                            with self._lock:
+                                cur = self._mem.get(key)
+                                if cur is not None:
+                                    self._mem.move_to_end(key)
+                                    return cur
+                                if self._key_seq.get(key, 0) != seq_before:
+                                    return None
+                                self._remember_locked(key, hit)
+                        return hit
+            return None
+        finally:
+            self._release_key_ref(key)
+
+    def _release_key_ref(self, key: str) -> None:
+        with self._lock:
+            left = self._key_inflight.get(key, 1) - 1
+            if left <= 0:
+                self._key_inflight.pop(key, None)
+                self._key_seq.pop(key, None)
+                self._disk_locks.pop(key, None)
+                self._upload_locks.pop(key, None)
+            else:
+                self._key_inflight[key] = left
 
     def put(self, key: str, body: bytes, meta: dict[str, Any], public: bool, sync_remote: bool = False) -> None:
-        self._remember(key, (body, meta))
-        if not public:
-            return
-        meta_bytes = json.dumps(meta, ensure_ascii=False).encode("utf-8")
-        self._write_disk(key, body, meta_bytes)
+        meta_bytes = json.dumps(meta, ensure_ascii=False).encode("utf-8") if public else b""
+        with self._lock:
+            old = self._mem.pop(key, None)
+            self._size += len(body) - (len(old[0]) if old else 0)
+            self._mem[key] = (body, meta)
+            while self._size > self._max and len(self._mem) > 1:
+                _, dropped = self._mem.popitem(last=False)
+                self._size -= len(dropped[0])
+            if not public:
+                return
+            dlock = self._disk_locks.setdefault(key, threading.Lock())
+            ulock = self._upload_locks.setdefault(key, threading.Lock())
+            seq = self._key_seq.get(key, 0) + 1
+            self._key_seq[key] = seq
+            refs = 2 if self._gcs else 1
+            self._key_inflight[key] = self._key_inflight.get(key, 0) + refs
+
+        try:
+            with dlock:
+                with self._lock:
+                    stale = seq < self._key_seq.get(key, 0)
+                if not stale:
+                    self._write_disk(key, body, meta_bytes)
+        finally:
+            self._release_key_ref(key)
+
         if self._gcs:
-            def upload() -> None:
+            def upload(expected_seq: int = seq) -> None:
                 assert self._gcs is not None
-                if self._gcs.put(f"{key}.bin", body) and self._gcs.put(f"{key}.json", meta_bytes, "application/json"):
-                    with self._lock:
-                        if self._remote_keys is not None:
-                            self._remote_keys.add(key)
+                try:
+                    with ulock:
+                        with self._lock:
+                            if expected_seq < self._key_seq.get(key, 0):
+                                return
+                        if not self._gcs.put(f"{key}.bin", body):
+                            return
+                        with self._lock:
+                            if expected_seq < self._key_seq.get(key, 0):
+                                return
+                        if self._gcs.put(f"{key}.json", meta_bytes, "application/json"):
+                            with self._lock:
+                                if self._remote_keys is not None:
+                                    self._remote_keys.add(key)
+                finally:
+                    self._release_key_ref(key)
 
             if sync_remote or not self._upload_pool:
                 upload()

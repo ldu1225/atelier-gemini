@@ -35,6 +35,7 @@
       this.lastHello = null;
       this.sid = "";
       this.pendingMsgs = [];
+      this._flushingReady = false;
     }
 
     async start(helloPayload) {
@@ -67,6 +68,7 @@
       ws.onclose = () => {
         if (this.ended || this.ws !== ws) return;
         this.isReady = false;
+        this._flushingReady = false;
         if (this.hadReady && !this.fatalError && this.reconnects < 10) {
           this.reconnects++;
           if (typeof this.on.reconnecting === "function") this.on.reconnecting(this.reconnects);
@@ -92,8 +94,25 @@
           this.isReady = true;
           this.hadReady = true;
           this.reconnects = 0;
-          this.on.ready(isReconnect);
-          this.flushPending();
+          this._flushingReady = true;
+          let readyRes;
+          try {
+            readyRes = this.on.ready(isReconnect);
+          } catch (err) {
+            if (this.ws === ws) this._flushingReady = false;
+            throw err;
+          }
+          const finishFlush = () => {
+            if (this.ws === ws) this._flushingReady = false;
+            if (!this.ended && this.ws === ws && this.isReady) this.flushPending();
+          };
+          if (readyRes && typeof readyRes.then === "function") {
+            Promise.race([readyRes, new Promise((r) => setTimeout(r, 1500))])
+              .catch(() => {})
+              .finally(finishFlush);
+          } else {
+            finishFlush();
+          }
           // Keep existing mic alive on reconnect; auto-try once on initial start without tearing down WS if denied.
           if (this.stream && this.inp) {
             this._setMicState("on");
@@ -115,7 +134,7 @@
     }
 
     flushPending() {
-      while (this.pendingMsgs.length && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      while (this.pendingMsgs.length && this.ws && this.ws.readyState === WebSocket.OPEN && this.isReady) {
         this.ws.send(JSON.stringify(this.pendingMsgs.shift()));
       }
     }
@@ -248,17 +267,41 @@
 
     send(msg) {
       if (this.ended) return false;
+      const isControl = Boolean(msg && (msg.type === "hello" || msg.type === "stop"));
+      const isBootstrap = Boolean(msg && (msg.type === "context" || msg.type === "video"));
+      const isQueueable = Boolean(msg && (msg.type === "text" || msg.type === "fitted"));
       const canSendNow =
         this.ws &&
         this.ws.readyState === WebSocket.OPEN &&
-        (msg && (msg.type === "hello" || msg.type === "stop") ? true : this.isReady);
+        (isControl ? true : this.isReady && (!this._flushingReady || isBootstrap || !isQueueable));
       if (canSendNow) {
         this.ws.send(JSON.stringify(msg));
         return true;
       }
-      if (msg && msg.type === "text" && this.pendingMsgs.length < 5) {
+      if (msg && msg.type === "fitted") {
+        const fid = typeof msg.fit_id === "string" && msg.fit_id ? msg.fit_id : "";
+        const idx = fid
+          ? this.pendingMsgs.findIndex((m) => m.type === "fitted" && m.fit_id === fid)
+          : this.pendingMsgs.findIndex((m) => m.type === "fitted" && !m.fit_id);
+        if (idx >= 0) {
+          this.pendingMsgs.splice(idx, 1);
+          this.pendingMsgs.push(msg);
+          return true;
+        }
+        const fittedCount = this.pendingMsgs.filter((m) => m.type === "fitted").length;
+        if (fittedCount >= 6) {
+          const dropIdx = this.pendingMsgs.findIndex((m) => m.type === "fitted");
+          if (dropIdx >= 0) this.pendingMsgs.splice(dropIdx, 1);
+        }
         this.pendingMsgs.push(msg);
         return true;
+      }
+      if (msg && msg.type === "text") {
+        const textCount = this.pendingMsgs.filter((m) => m.type === "text").length;
+        if (textCount < 5) {
+          this.pendingMsgs.push(msg);
+          return true;
+        }
       }
       return false;
     }
@@ -365,6 +408,7 @@
       }
       this.micSeq++;
       this.isReady = false;
+      this._flushingReady = false;
       this.pendingMsgs.length = 0;
       this.stopCamera();
       const ws = this.ws;

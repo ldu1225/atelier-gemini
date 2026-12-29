@@ -43,6 +43,49 @@ def test_shared_job(tmp=Path("/tmp/atelier-motion-test")):
     c.put("private", b"x", {}, public=False); assert not (tmp / "private.bin").exists()
 def test_visits():
     v = m.Visits(); v.note("a", 5); assert v.current("a", 5) and not v.current("a", 4)
+def test_check_turn_tuple_and_bag():
+    imgs = [Image.new("RGB", (64, 96), (200, 200, 200)) for _ in ONE_WAY]
+    ref = Image.new("RGB", (64, 96), (180, 180, 180))
+    orig_part = m.imaging_part
+    try:
+        m.imaging_part = lambda im: b"img"
+        # ONE_WAY = ["F", "F", "FL", "L", "BL", "B", "BR", "R", "FR", "F"]
+        sides_ok = ["R", "R", "R", "N", "C", "L", "L", "N", "R", "R"]  # wearer left_hand
+        sides_bad = ["L", "L", "R", "N", "C", "R", "L", "N", "R", "R"]  # flipped on front & back
+        ok_t, path_t, facing_t = m._check_turn(imgs, 0.5, lambda *a, **kw: ({"facing": ONE_WAY, "bag_img_side": sides_ok}, None, "gemini-helium"), has_bag=True, bag_side="left_hand")
+        assert ok_t and path_t and facing_t == ONE_WAY
+        ok_b, path_b, _ = m._check_turn(imgs, 0.5, lambda *a, **kw: ({"facing": ONE_WAY, "bag_img_side": sides_bad}, None, "gemini-helium"), has_bag=True, bag_side="left_hand")
+        assert not ok_b and path_b == []
+        # With empty bag_side and ref_frame prepended, an entirely flipped turn (self-consistent as right_hand) is caught vs ref (R, F)
+        ok_ref, _, _ = m._check_turn(
+            imgs, 0.5,
+            lambda *a, **kw: ({"facing": ["F", *ONE_WAY], "bag_img_side": ["R", "L", "L", "N", "N", "N", "R", "N", "N", "N", "L"]}, None, "gemini-helium"),
+            has_bag=True, bag_side="", ref_frame=ref,
+        )
+        assert not ok_ref
+        seen_n = []
+        def cap(contents, **kw):
+            seen_n.append(contents[1])
+            return {"frames": [{"bag_img_side": "R", "facing": "F"}, {"bag_img_side": "L", "facing": "F"}]}, None, "gemini-helium"
+        assert m._check_bag_consistency(imgs, "", cap, ref_frame=ref) is False
+        assert "7 frames" in seen_n[0] and "VIEWER'S LEFT" in seen_n[0] and "reference starting front still" in seen_n[0]
+        assert m._check_bag_consistency(imgs, "crossbody", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("skip crossbody"))) is True
+    finally:
+        m.imaging_part = orig_part
+def test_check_bag_side_sequence():
+    # All 5 muse_champagne_gala patterns (input still is left_hand -> viewer R on front F)
+    assert not m.check_bag_side_sequence([("R", "F"), ("L", "F"), ("L", "F"), ("L", "F")])  # idle flipped
+    assert not m.check_bag_side_sequence([("L", "F"), ("L", "F"), ("C", "FL"), ("N", "L"), ("R", "B"), ("R", "F")], bag_side="left_hand")  # turn flipped
+    assert not m.check_bag_side_sequence([("R", "F"), ("L", "F"), ("L", "F")])  # walk flipped
+    assert not m.check_bag_side_sequence([("R", "F"), ("C", "S"), ("R", "B"), ("R", "B"), ("R", "F")])  # glance flipped on back
+    assert m.check_bag_side_sequence([("R", "F"), ("R", "S"), ("C", "S"), ("L", "S"), ("R", "F")])  # side pass
+    # Duplicate "2" always fails, even on S or crossbody
+    assert not m.check_bag_side_sequence([("R", "F"), ("2", "S")], bag_side="left_hand")
+    assert not m.check_bag_side_sequence([("C", "F"), ("2", "F")], bag_side="crossbody")
+    # Crossbody without duplicates passes regardless of L/R
+    assert m.check_bag_side_sequence([("L", "F"), ("R", "F"), ("L", "B")], bag_side="crossbody")
+    # Valid full turn for right_hand (front L, back R)
+    assert m.check_bag_side_sequence(["L", "N", "R", "L"], facing_override=["F", "L", "B", "F"], bag_side="right_hand")
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"): f(); print("PASS", n)

@@ -263,6 +263,15 @@ async def main():
     em_ws = [m for m in ws.out[out_em:] if m["type"] == "email_look"]
     em_tool = [s[1] for s in say[say_em:] if s[0] == "tool"]
     ok(em_ws == [{"type": "email_look", "to": "dulee@google.com", "note": "오늘 룩"}] and any("SMTP" in str(x) for x in em_tool), f"이메일 툴 전달: {em_ws}")
+    # adjust_wearing leak scrubbing, intent exclusion, and style-preserving _clean_worn
+    sc_adj = L._TranscriptScrubber()
+    out_adj = "".join(sc_adj.feed(ch) for ch in '옮겨 드릴게요. adjust_wearing(slot="bag", style="left_hand")') + sc_adj.flush_end()
+    ok("adjust_wearing" not in out_adj and "left_hand" not in out_adj and sc_adj.leaked, f"adjust_wearing 누출 차단 {out_adj!r}")
+    ok(L._infer_tool_from_obj({"slot": "bag", "style": "left_hand", "garment_id": "b1"}) == ("adjust_wearing", {"slot": "bag", "style": "left_hand", "garment_id": "b1"}), "adjust_wearing JSON 추론")
+    ok(not L.wants_take_off("셔츠 밖으로 빼 줘") and not L.wants_try_on("코트 어깨에 걸쳐 줘"), "착용 스타일 조정 문구 오탐 방지")
+    cw = L._clean_worn([{"id": "b1", "slot": "bag", "name": "토트백", "category": "accessory", "style": "left_hand", "bag_side": "left_hand"}])
+    ok(cw[0]["style"] == "left_hand" and cw[0]["bag_side"] == "left_hand", "_clean_worn style/bag_side 보존")
+    ok("adjust_wearing" in inst, "시스템 지시에 adjust_wearing 포함")
     F.expand_product_queries = orig_expand
     # restore fast dummy garment search for subsequent tests
     F.search_and_create_garment = lambda *a: (a[3]("Chanel", "새 재킷"), garment)[1]
