@@ -451,9 +451,11 @@ def _instruction(
     call_name = _call_name(profile)
     name_rule = (
         f"고객은 '{call_name}'입니다. 이 호칭은 첫 인사에서, 그리고 그 뒤로는 서너 번에 한 번쯤 칭찬하거나 의견을 물을 때만 친구처럼 자연스럽게 넣으세요. "
-        "매번 이름으로 답을 시작하지 말고, 성을 붙이거나 '고객님'이라고 부르지 않습니다.\n"
+        "매번 이름으로 답을 시작하지 말고, 성을 붙이거나 '고객님'이라고 부르지 않습니다. "
+        "대화 중 '[중요: 아바타·고객 전환]' 알림이 오면 초기 지시의 이름·성별·신체 치수는 즉시 폐기하고 최신 호칭과 프로필만 사용합니다.\n"
         if call_name
-        else "고객 이름은 아직 모릅니다. 상태 데이터의 customer_profile.name에 이름이 들어오면 그때부터 'OO 님'으로 부르세요. '고객님'이라고 부르지 말고 호칭 없이 자연스럽게 말합니다.\n"
+        else "고객 이름은 아직 모릅니다. 상태 데이터의 customer_profile.name에 이름이 들어오면 그때부터 'OO 님'으로 부르세요. '고객님'이라고 부르지 말고 호칭 없이 자연스럽게 말합니다. "
+        "대화 중 '[중요: 아바타·고객 전환]' 알림이 오면 이전 이름·성별·신체 치수는 즉시 폐기하고 최신 호칭과 프로필만 사용합니다.\n"
     )
     closet_json = json.dumps([{"id": gid, **meta, "price": spoken_won(meta["price"])} for gid, meta in list(closet.items())[:45]], ensure_ascii=False)
     ctx_json = _format_context_block(profile, appearance, worn, size_rec, saved_looks, weather)
@@ -546,7 +548,10 @@ class _Bridge:
 
         self.busy_since: float | None = None
         self.pending_ctx: str | None = None
+        self.pending_notice: str | None = None
         self.last_ctx = ""
+        self._persona = self._persona_key()
+        self._session_persona = self._persona
         self.tool_tasks: dict[str, asyncio.Task[None]] = {}
         self.searched = 0
         self.fitting_until = 0.0  # the browser is rendering an outfit; cleared by its "fitted" message
@@ -712,31 +717,45 @@ class _Bridge:
     def _mark_busy(self) -> None:
         self.busy_since = time.monotonic()
 
+    def _persona_key(self) -> tuple[str, str, int | None, int | None]:
+        return (
+            _call_name(self.profile),
+            str(self.profile.get("gender") or self.appearance.get("gender_presentation") or ""),
+            self.profile.get("height_cm"),
+            self.profile.get("weight_kg"),
+        )
+
     def _ctx_json(self) -> str:
         return _format_context_block(
             self.profile, self.appearance, self.worn, self.size_rec, self.saved_looks, self.weather
         )
 
-    async def _flush_ctx(self) -> None:
+    async def _flush_ctx(self, ignore_floor: bool = False) -> None:
         """Context may only be sent between turns; mid-turn client content would cut the model's speech."""
         ctx = self.pending_ctx
-        if not ctx or ctx == self.last_ctx or self._busy() or self._customer_has_floor() or self.tool_tasks or not self.up.is_set():
+        notice = self.pending_notice
+        if (not ctx or (ctx == self.last_ctx and not notice)) or self._busy() or (not ignore_floor and self._customer_has_floor()) or self.tool_tasks or not self.up.is_set():
             return
         self.pending_ctx = None
+        self.pending_notice = None
+        body = f"{notice}[상태 동기화: 응답하지 말고 데이터로만 기억하세요] {ctx}" if notice else f"[상태 동기화: 응답하지 말고 데이터로만 기억하세요] {ctx}"
 
         async def op(session: Any) -> None:
             await session.send_client_content(
                 turns=types.Content(
                     role="user",
-                    parts=[types.Part(text="[상태 동기화: 응답하지 말고 데이터로만 기억하세요] " + ctx)],
+                    parts=[types.Part(text=body)],
                 ),
                 turn_complete=False,
             )
 
         if await self._write(op, must_arrive=False):
             self.last_ctx = ctx
-        elif self.pending_ctx is None:
-            self.pending_ctx = ctx
+        else:
+            if self.pending_ctx is None:
+                self.pending_ctx = ctx
+            if notice and self.pending_notice is None:
+                self.pending_notice = notice
 
     # ------------------------------------------------------------ browser -> Gemini
 
@@ -778,6 +797,7 @@ class _Bridge:
                 return
 
     def _absorb_context(self, msg: dict[str, Any]) -> None:
+        prev_persona = self._persona
         if isinstance(msg.get("closet"), list):
             self.closet = _clean_closet(msg["closet"])
         self.profile = _clean_profile(msg.get("profile"))
@@ -791,13 +811,26 @@ class _Bridge:
         self.has_look = bool(msg.get("has_look")) if "has_look" in msg else bool(self.worn)
         self.size_rec = _clean_size_rec(msg.get("size_rec"))
         self.saved_looks = _clean_saved_looks(msg.get("saved_looks"))
+        new_persona = self._persona_key()
+        if new_persona != prev_persona:
+            self._persona = new_persona
+            _resume.pop(self.sid, None)
+            call_name, gender, h, w = new_persona
+            specs = [x for x in (gender, f"{h}cm" if h else "", f"{w}kg" if w else "") if x]
+            spec_str = f" ({', '.join(specs)})" if specs else ""
+            who_str = f"'{call_name}'" if call_name else "새 고객"
+            self.pending_notice = (
+                f"[중요: 아바타·고객 전환 — 지금부터 현재 피팅 대상은 {who_str}{spec_str}입니다. "
+                "이전에 지시되거나 대화에 나온 이름·성별·키·몸무게는 더 이상 적용되지 않으니 절대 부르거나 언급하지 말고, "
+                "지금부터 반드시 새 호칭과 새 성별·신체 치수 기준으로만 응대하고 추천하세요.] "
+            )
         self.pending_ctx = self._ctx_json()
 
     async def _send_text(self, text: str) -> None:
         if not text.strip():
             return
         self.busy_since = None
-        await self._flush_ctx()
+        await self._flush_ctx(ignore_floor=True)
         self.user_text, self.user_text_closed, self.acted, self.shown = text, True, False, []
         self.quiet, self.open_question = wants_quiet(text), False
         self._mark_busy()
@@ -850,10 +883,14 @@ class _Bridge:
             self.heard = False
             idle_close = errored = False
             started_with = self._ctx_json()
+            started_persona = self._persona
             try:
                 async with client.aio.live.connect(model=LIVE_PRIMARY_MODEL, config=self._config()) as session:
                     self.gen += 1
                     self.recycle = False
+                    self._session_persona = started_persona
+                    if self._persona == started_persona:
+                        self.pending_notice = None
                     self.last_ctx = started_with
                     self.pending_ctx = self._ctx_json()
                     self.session = session
@@ -897,7 +934,7 @@ class _Bridge:
 
     async def _on_response(self, resp: Any) -> None:
         update = resp.session_resumption_update
-        if update and update.resumable and update.new_handle:
+        if update and update.resumable and update.new_handle and self._persona == self._session_persona:
             _remember_handle(self.sid, update.new_handle)
         if resp.go_away:
             self.recycle = True

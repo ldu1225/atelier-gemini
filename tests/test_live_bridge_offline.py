@@ -133,6 +133,28 @@ async def main():
     ok(len([m for m in ws.out if m["type"] == "share_look"]) == 1 and any(s[0] == "tool" and "error" in str(s[1]) for s in say[n_sent:]), "입은 룩 없으면 공유 거부")
     b.has_look = True
     c.script.put_nowait(SC(turn_complete=True)); await asyncio.sleep(0.05)
+    # mid-session avatar switch: emits explicit persona directive and drops stale resumption handle
+    L._remember_handle(b.sid, "stale-handle")
+    b._absorb_context(HELLO | {"profile": {"name": "이동욱", "gender": "남성", "height_cm": 178, "weight_kg": 78}, "appearance": {"gender_presentation": "남성"}})
+    await b._flush_ctx()
+    ok(L._recall_handle(b.sid) is None, "아바타 전환 시 이전 세션 재개 핸들 제거")
+    n_sw = len(say)
+    b._absorb_context(HELLO | {"profile": {"name": "김자연", "gender": "여성", "height_cm": 168, "weight_kg": 52}, "appearance": {"gender_presentation": "여성"}})
+    await b._flush_ctx()
+    sw_txt = [s[1] for s in say[n_sw:] if s[0] == "text"]
+    ok(len(sw_txt) == 1 and "[중요: 아바타·고객 전환" in sw_txt[0] and "'자연 님'" in sw_txt[0] and "여성, 168cm, 52kg" in sw_txt[0], f"여성 전환 시 페르소나 지시 전달 {sw_txt}")
+    n_same = len(say)
+    b._absorb_context(HELLO | {"profile": {"name": "김자연", "gender": "여성", "height_cm": 168, "weight_kg": 52}, "appearance": {"gender_presentation": "여성"}})
+    await b._flush_ctx()
+    ok(len(say) == n_same and b.pending_notice is None, "동일 페르소나 재전송 시 중복 전환 알림 없음")
+    # stale session resumption handle must not be saved while persona differs from initial session instruction
+    await b._on_response(types.LiveServerMessage(session_resumption_update=types.LiveServerSessionResumptionUpdate(resumable=True, new_handle="old-sys-handle")))
+    ok(L._recall_handle(b.sid) is None, "전환 직후 구 시스템 지시 핸들 저장 차단")
+    n_back = len(say)
+    b._absorb_context(HELLO | {"profile": {"name": "이동욱", "gender": "남성", "height_cm": 178, "weight_kg": 78}, "appearance": {"gender_presentation": "남성"}})
+    await b._flush_ctx()
+    bk_txt = [s[1] for s in say[n_back:] if s[0] == "text"]
+    ok(len(bk_txt) == 1 and "'동욱 님'" in bk_txt[0] and "남성, 178cm, 78kg" in bk_txt[0], f"남성 복귀 시 페르소나 지시 전달 {bk_txt}")
     # eight sessions that each worked and then died: the customer never sees an error
     for i in range(8):
         c.script.put_nowait(SAID("네")); c.script.put_nowait(SC(turn_complete=True)); c.script.put_nowait(RuntimeError("1011 internal")); await asyncio.sleep(0.05)

@@ -94,6 +94,36 @@
     },
   ];
 
+  const DEFAULT_MALE_PROFILE = Object.freeze({ name: "이동욱", gender: "남성", height_cm: 178, weight_kg: 78 });
+  const DEFAULT_FEMALE_PROFILE = Object.freeze({ name: "김자연", gender: "여성", height_cm: 168, weight_kg: 52 });
+  function defaultProfileForModel(p) {
+    if (!p || !p.id) return null;
+    if (p.id === "model_host") return DEFAULT_MALE_PROFILE;
+    if (p.id === "model_muse") return DEFAULT_FEMALE_PROFILE;
+    const g = p.appearance && p.appearance.gender_presentation;
+    if (g === "여성") return DEFAULT_FEMALE_PROFILE;
+    if (g === "남성") return DEFAULT_MALE_PROFILE;
+    return null;
+  }
+  function isDefaultProfileName(name) {
+    const n = String(name || "").trim();
+    return n === DEFAULT_MALE_PROFILE.name || n === DEFAULT_FEMALE_PROFILE.name;
+  }
+  function snapshotIdentity(prof) {
+    return {
+      name: (prof && prof.name) || "",
+      gender: (prof && prof.gender) || "",
+      height_cm: (prof && prof.height_cm) || null,
+      weight_kg: (prof && prof.weight_kg) || null,
+    };
+  }
+  function persistCustomProfileIfNeeded() {
+    if (state.person && !state.person.id) {
+      state.customProfile = snapshotIdentity(state.profile);
+      store("profile_custom", state.customProfile);
+    }
+  }
+
   const state = {
     models: [],
     samples: [],
@@ -103,6 +133,7 @@
     presets: [],
     person: null, // { id | photo, cutout, box, full_body, mannequin, appearance, face_refs }
     profile: { name: "", gender: "", height_cm: null, weight_kg: null, fit_pref: "regular", brands: [], colors: [] },
+    customProfile: null,
     weather: null,
     worn: [],
     look: null,
@@ -2182,6 +2213,7 @@
     state.profile.height_cm = nextH;
     state.profile.weight_kg = nextW;
     store("profile", state.profile);
+    if (changed) persistCustomProfileIfNeeded();
     renderAppearanceCard();
     if (changed) {
       const active = state.worn.filter((g) => g.visible !== false);
@@ -2357,14 +2389,58 @@
     await buildMannequinFromBlobs(list[0], list[1] || null, list[2] || null, state.avatarMode);
   }
 
-  function setPerson(p) {
+  function setPerson(p, opts = {}) {
     state.job++;
     abortStaleHologram();
     if (tryonAbort) { tryonAbort.abort(); tryonAbort = null; }
     if (speculativeAbort) { speculativeAbort.abort(); speculativeAbort = null; }
     note("");
+    const prev = state.person;
+    const isInit = opts.isInit === true;
+    const isFresh = opts.fresh === true;
+    const nextPerson = { ...p, key: p.id || p.key || `me-${Date.now()}` };
+    const switched = Boolean(prev && (prev.id || prev.key) !== (nextPerson.id || nextPerson.key));
+    if (prev && !prev.id && nextPerson.id) {
+      state.customProfile = snapshotIdentity(state.profile);
+      store("profile_custom", state.customProfile);
+    }
+    const dp = defaultProfileForModel(nextPerson);
+    let profileChanged = false;
+    const applyIdentity = (idProf) => {
+      for (const k of ["name", "gender", "height_cm", "weight_kg"]) {
+        if (state.profile[k] !== idProf[k]) {
+          state.profile[k] = idProf[k];
+          profileChanged = true;
+        }
+      }
+    };
+    if (dp) {
+      const resetOnInit =
+        isInit &&
+        (!state.profile.name ||
+          isDefaultProfileName(state.profile.name) ||
+          (state.profile.gender && state.profile.gender !== dp.gender));
+      if ((!isInit && (switched || !prev)) || resetOnInit) {
+        applyIdentity(dp);
+      } else if (isInit) {
+        applyIdentity({
+          name: state.profile.name || dp.name,
+          gender: state.profile.gender || dp.gender,
+          height_cm: state.profile.height_cm || dp.height_cm,
+          weight_kg: state.profile.weight_kg || dp.weight_kg,
+        });
+      }
+    } else if (!nextPerson.id && !isFresh && switched && state.customProfile) {
+      applyIdentity(snapshotIdentity(state.customProfile));
+    } else if (!nextPerson.id && isFresh && prev && prev.id && isDefaultProfileName(state.profile.name)) {
+      const detected = nextPerson.appearance && nextPerson.appearance.gender_presentation;
+      if (detected && state.profile.gender && detected !== state.profile.gender) {
+        applyIdentity({ name: "", gender: detected, height_cm: null, weight_kg: null });
+      }
+    }
+    if (profileChanged) store("profile", state.profile);
     Object.assign(state, {
-      person: { ...p, key: p.id || p.key || `me-${Date.now()}` },
+      person: nextPerson,
       worn: [],
       look: null,
       sizeRec: null,
@@ -2374,6 +2450,7 @@
       userDragged: false,
       motionIdx: 0,
     });
+    if (profileChanged) renderProfileInputs();
     setSweep(false);
     renderAppearanceCard();
     state.focus = 0;
@@ -2385,7 +2462,7 @@
     if (stylist && !stylist.camStream) sendLook();
     $("models").replaceChildren(
       ...state.models.map((m) =>
-        el("button", { type: "button", "aria-pressed": String(state.person.id === m.id), "aria-label": m.name, on: { click: () => { store("person", { id: m.id }); setPerson(m); $("photo-sheet").close(); } } },
+        el("button", { type: "button", "aria-pressed": String(state.person.id === m.id), "aria-label": m.name, on: { click: () => { if (state.person.id !== m.id) { store("person", { id: m.id }); setPerson(m); } $("photo-sheet").close(); } } },
           el("img", { src: m.photo, alt: "", loading: "lazy" }))
       ),
       ...(state.prevPerson && state.prevPerson.photo
@@ -2398,15 +2475,17 @@
     if (sw && defaults.length === 2) {
       sw.hidden = false;
       sw.replaceChildren(
-        ...defaults.map((m) =>
-          el("button", {
+        ...defaults.map((m) => {
+          const mdp = defaultProfileForModel(m);
+          const label = mdp ? `${mdp.name} · ${m.name}` : m.name;
+          return el("button", {
             type: "button",
             "aria-pressed": String(state.person.id === m.id),
-            "aria-label": m.name,
-            title: m.name,
+            "aria-label": label,
+            title: label,
             on: { click: () => { if (state.person.id === m.id) return; store("person", { id: m.id }); setPerson(m); } },
-          }, el("img", { src: m.photo, alt: "" }))
-        )
+          }, el("img", { src: m.photo, alt: "" }));
+        })
       );
     }
     $("forget").hidden = Boolean(p.id);
@@ -2441,7 +2520,7 @@
       p.key = `me-${Date.now()}`;
       store("person", p);
       const outfit = state.worn;
-      setPerson({ ...p, _fresh: true });
+      setPerson(p, { fresh: true });
       $("photo-sheet").close();
       const appSummary = p.appearance && p.appearance.personal_color ? ` (${p.appearance.personal_color} 기억 완료)` : "";
       toast(mode === "mannequin"
@@ -3233,8 +3312,9 @@
     );
   }
 
-  /* ---------- opening: he walks in and introduces the atelier ---------- */
+  /* ---------- opening: both default leads walk into the sunlit atrium ---------- */
 
+  const INTRO_VER = "2";
   function wireIntro() {
     const box = $("intro");
     const video = $("intro-video");
@@ -3250,14 +3330,14 @@
     const open = () => {
       closing = false;
       const name = innerHeight > innerWidth ? "tall" : "wide";
-      video.poster = `/assets/intro_${name}.jpg`;
-      video.src = `/assets/intro_${name}.mp4`;
+      video.poster = `/assets/intro_${name}.jpg?v=${INTRO_VER}`;
+      video.src = `/assets/intro_${name}.mp4?v=${INTRO_VER}`;
       box.classList.remove("done", "playing");
       box.hidden = false;
     };
     $("intro-start").addEventListener("click", () => {
       box.classList.add("playing");
-      changeBackdrop("terrace"); // the film ends where the app begins
+      changeBackdrop("lake"); // transition smoothly from warm marble atrium to sunlit terrace
       video.play().catch(close);
     });
     $("intro-skip").addEventListener("click", close);
@@ -3340,6 +3420,7 @@
         renderAppearanceCard();
         renderWardrobe();
         store("profile", state.profile);
+        persistCustomProfileIfNeeded();
         const active = state.worn.filter((g) => g.visible !== false);
         if (active.length) fetchLiveSizeRec(active);
         syncLiveContext();
@@ -3553,6 +3634,8 @@
     const savedProfile = await load("profile");
     if (savedProfile && typeof savedProfile === "object") state.profile = { ...state.profile, ...savedProfile };
     for (const key of ["brands", "colors"]) if (!Array.isArray(state.profile[key])) state.profile[key] = [];
+    const savedCustom = await load("profile_custom");
+    if (savedCustom && typeof savedCustom === "object") state.customProfile = savedCustom;
     renderProfileInputs();
     syncAvatarModeUI();
     let saved = await load("person");
@@ -3566,11 +3649,11 @@
     state.prevPerson = await load("person_prev");
     wire();
     wireMobile();
+    wireImport();
     wireIntro();
     renderCats();
     renderWardrobe();
-    setPerson((saved && (saved.photo ? saved : state.models.find((m) => m.id === saved.id))) || state.models[0]);
+    setPerson((saved && (saved.photo ? saved : state.models.find((m) => m.id === saved.id))) || state.models[0], { isInit: true });
     renderLooks();
-    wireImport();
   })().catch((err) => toast(err.message));
 })();
