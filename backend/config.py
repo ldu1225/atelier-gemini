@@ -41,6 +41,17 @@ MAX_WORN_SLOTS = len(BODY_SLOTS) - 1  # 13 simultaneous distinct slots (dress mu
 # Optional unpacked/published Chrome extension ID (32 lowercase a-p chars) allowed in CSP frame-ancestors.
 EXTENSION_ID = os.environ.get("EXTENSION_ID", "").strip().lower()
 
+# Optional outbound SMTP for emailing looks/lists (allowlist is mandatory on public Cloud Run to prevent open relay).
+SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.environ.get("SMTP_PORT", "587").strip() or "587")
+SMTP_USER = os.environ.get("SMTP_USER", "").strip()
+SMTP_PASS = os.environ.get("SMTP_PASS", "").strip()
+SMTP_FROM = (os.environ.get("SMTP_FROM", "") or SMTP_USER).strip()
+EMAIL_ALLOWED_RECIPIENTS = frozenset(
+    addr.strip().lower() for addr in os.environ.get("EMAIL_ALLOWED_RECIPIENTS", "").split(",") if addr.strip()
+)
+EMAIL_CONFIGURED = bool(SMTP_HOST and SMTP_FROM and EMAIL_ALLOWED_RECIPIENTS)
+
 _MODELS = [
     ("model_host", "기본 남성 모델", True, {
         "gender_presentation": "남성",
@@ -179,7 +190,13 @@ PRESET_LOOKS = [
     {"id": "host_paris_coat", "model_id": "model_host", "title": "파리 만찬 코트 룩", "items": ["m02_camel_coat", "m05_grey_turtleneck", "m08_charcoal_trousers"], "photo": "/assets/presets/host_paris_coat.jpg"},
     {"id": "host_navy_blazer", "model_id": "model_host", "title": "올드머니 블레이저 룩", "items": ["m03_navy_blazer", "m06_oxford_shirt", "m09_beige_chino"], "photo": "/assets/presets/host_navy_blazer.jpg"},
     {"id": "host_suede_casual", "model_id": "model_host", "title": "주말 스웨이드 룩", "items": ["m04_suede_bomber", "m07_burgundy_knit", "m08_charcoal_trousers"], "photo": "/assets/presets/host_suede_casual.jpg"},
+    {"id": "host_milan_winter", "model_id": "model_host", "title": "밀라노 톤온톤 코트 룩", "items": ["m02_camel_coat", "13_cream_turtleneck", "m09_beige_chino"], "photo": "/assets/presets/host_milan_winter.jpg"},
+    {"id": "host_seoul_smart", "model_id": "model_host", "title": "서울 이브닝 스마트 룩", "items": ["m03_navy_blazer", "m05_grey_turtleneck", "m08_charcoal_trousers"], "photo": "/assets/presets/host_seoul_smart.jpg"},
+    {"id": "host_riviera_denim", "model_id": "model_host", "title": "리비에라 데님 룩", "items": ["m04_suede_bomber", "13_cream_turtleneck", "18_indigo_jeans"], "photo": "/assets/presets/host_riviera_denim.jpg"},
     {"id": "muse_paris_trench", "model_id": "model_muse", "title": "파리 트렌치 시크 룩", "items": ["02_butter_trench", "13_cream_turtleneck", "17_ivory_wide"], "photo": "/assets/presets/muse_paris_trench.jpg"},
     {"id": "muse_tweed_classic", "model_id": "model_muse", "title": "클래식 트위드 룩", "items": ["01_tweed_jacket", "03_sheer_blouse", "19_black_skirt"], "photo": "/assets/presets/muse_tweed_classic.jpg"},
     {"id": "muse_office_navy", "model_id": "model_muse", "title": "서울 오피스 네이비 룩", "items": ["04_navy_blazer", "14_white_shirt", "17_ivory_wide"], "photo": "/assets/presets/muse_office_navy.jpg"},
+    {"id": "muse_champagne_gala", "model_id": "model_muse", "title": "샴페인 갈라 이브닝 룩", "items": ["06_champagne_gala", "22_black_slingback", "25_hermes_kelly"], "photo": "/assets/presets/muse_champagne_gala.jpg"},
+    {"id": "muse_camel_autumn", "model_id": "model_muse", "title": "카멜 캐시미어 어텀 룩", "items": ["07_camel_cashmere", "15_black_blouse", "20_camel_skirt"], "photo": "/assets/presets/muse_camel_autumn.jpg"},
+    {"id": "muse_velvet_dinner", "model_id": "model_muse", "title": "버건디 벨벳 디너 룩", "items": ["10_burgundy_velvet", "15_black_blouse", "18_indigo_jeans"], "photo": "/assets/presets/muse_velvet_dinner.jpg"},
 ]

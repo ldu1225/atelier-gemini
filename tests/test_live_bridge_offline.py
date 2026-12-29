@@ -155,6 +155,117 @@ async def main():
     await b._flush_ctx()
     bk_txt = [s[1] for s in say[n_back:] if s[0] == "text"]
     ok(len(bk_txt) == 1 and "'동욱 님'" in bk_txt[0] and "남성, 178cm, 78kg" in bk_txt[0], f"남성 복귀 시 페르소나 지시 전달 {bk_txt}")
+    # leaked tool-call markup must never reach the browser (even streamed 1 char at a time) and must rescue-execute
+    exact_leak = '원하시는 느낌을 살리기 어렵지만, 요청하신 페도라를 찾아 바로 착용해 드릴게요. <function_calls> <tool_code> {"items": [{"category": "headwear", "query": "남성 클래식 울 페도라"}]} </tool_code> </function_calls>'
+    scrubber = L._TranscriptScrubber()
+    streamed = "".join(scrubber.feed(ch) for ch in exact_leak) + scrubber.flush_end()
+    ok("<function_calls>" not in streamed and "tool_code" not in streamed and "headwear" not in streamed and streamed.strip().endswith("착용해 드릴게요.") and scrubber.leaked, f"1글자 스트리밍 태그 차단 {streamed!r}")
+    for sample in (
+        '좋아요. <function_calls><tool_code>{"items":[{"query":"a"',
+        '잠시만요 <thought>숨긴 생각</thought> 네.',
+        '볼게요 ```tool_code\n{"items":[{"query":"x"}]}\n```',
+        '볼게요 print(default_api.search_and_try_on(items=[]))',
+        '볼게요 <call:search_and_try_on{"items":[{"query":"y"}]}>',
+        '볼게요 {"items": [{"query": "z", "category": "headwear"}]}',
+    ):
+        sc = L._TranscriptScrubber()
+        out_s = "".join(sc.feed(ch) for ch in sample) + sc.flush_end()
+        ok(not any(tok in out_s for tok in ("function_calls", "tool_code", "thought", "default_api", "search_and_try_on", "headwear", "```")), f"변형 누출 차단 {sample[:20]!r} -> {out_s!r}")
+    sc_ko = L._TranscriptScrubber()
+    ok(("".join(sc_ko.feed(ch) for ch in "<샤넬> 신상이에요.") + sc_ko.flush_end()) == "<샤넬> 신상이에요.", "정상 한글 꺾쇠 보존")
+    ok(L._normalize_category("headwear", "남성 페도라") == "accessory" and L._normalize_category("bag") == "accessory", "세부 슬롯 카테고리 정규화")
+    for yes in ("그래도 페도라를 하나 씌워 줘 봐.", "아니, 페도라 씌워 달라고.", "블랙 코트 입혀 줘", "로퍼 신겨 주세요"):
+        ok(L.wants_try_on(yes), f"시착 요청 감지: {yes}")
+    for no in ("페도라는?", "페도라 씌우면 어때?", "페도라 쓰지 마", "옷장에 있는 코트 입혀 줘", "코트 찾아 줘", "가방 추천해 줘", "모자 벗겨 줘", "페도라 가격 알려줘"):
+        ok(not L.wants_try_on(no), f"시착 오탐 방지: {no}")
+    # live bridge end-to-end: streamed leak is stripped from WS AND triggers rescue search with normalized accessory category
+    rescued: list[tuple[str, str]] = []
+    F.search_and_create_garment = lambda q, cat, *a: (rescued.append((q, cat)), garment)[1]
+    out_before = len(ws.out)
+    for m in (HEARD("아니, 페도라 씌워 달라고."), *[SAID(ch) for ch in exact_leak], SC(turn_complete=True)):
+        c.script.put_nowait(m)
+    await asyncio.sleep(0.35)
+    c.script.put_nowait(SC(turn_complete=True)); await asyncio.sleep(0.05)
+    shown_txt = "".join(m["text"] for m in ws.out[out_before:] if m["type"] == "transcript" and m["role"] == "stylist")
+    ok("function_calls" not in shown_txt and "tool_code" not in shown_txt and "착용해 드릴게요." in shown_txt, f"WS 자막 누출 0건 {shown_txt!r}")
+    ok(rescued == [("남성 클래식 울 페도라", "accessory")], f"누출 툴콜 자동 구제 실행 {rescued}")
+    # model refuses explicit try-on without even leaking markup -> transcript rescue runs search
+    rescued.clear()
+    for m in (HEARD("그래도 페도라를 하나 씌워 줘 봐."), SAID("볼캡이 더 자연스러워요."), SC(turn_complete=True)):
+        c.script.put_nowait(m)
+    await asyncio.sleep(0.35)
+    c.script.put_nowait(SC(turn_complete=True)); await asyncio.sleep(0.05)
+    ok(len(rescued) == 1 and "페도라" in rescued[0][0] and rescued[0][1] == "accessory", f"시착 거절 시 자동 구제 실행 {rescued}")
+    # interrupted mid-leak drops stub and does not trigger rescue or corrupt next turn
+    rescued.clear()
+    out_int = len(ws.out)
+    for m in (HEARD("페도라 씌워 줘"), SAID("잠시만요 <function_calls><tool_code>{\"items\":[{\"query\":\"x\""), SC(interrupted=True)):
+        c.script.put_nowait(m)
+    await asyncio.sleep(0.1)
+    int_txt = "".join(m["text"] for m in ws.out[out_int:] if m["type"] == "transcript" and m["role"] == "stylist")
+    ok("function_calls" not in int_txt and "잠시만요" in int_txt and not rescued, f"인터럽트 중 미완성 태그 차단 {int_txt!r}")
+    c.script.put_nowait(SAID("정상 응답이에요.")); c.script.put_nowait(SC(turn_complete=True)); await asyncio.sleep(0.1)
+    ok("정상 응답이에요." in "".join(m["text"] for m in ws.out[out_int:] if m["type"] == "transcript"), "인터럽트 후 다음 턴 정상 출력")
+    # persona & anti-refusal rules present in system instruction
+    inst = L._instruction({}, {}, {}, [], {}, [], {})
+    ok("빈말·아부는 절대 하지 않습니다" in inst and "시착 거절 절대 금지" in inst and "<function_calls>" in inst and "browse_items" in inst and "OO 스타일" in inst, "직설 첨언·거절금지·보기전용·정품브랜드 지시 포함")
+    # browse-only intent & multi-item count helpers
+    for yb in ("입히진 말고 보여주기만 해 봐.", "입히지 말고 리스트만 보여줘", "미우미우 가방을 좀 몇 개 보고 싶어.", "여러 개 알려줘", "후보 비교해 줘"):
+        ok(L.wants_browse_only(yb) and not L.wants_try_on(yb), f"보기 전용 감지: {yb}")
+    ok(L.requested_count("미우미우 가방 몇 개 보고 싶어") == 3 and L.requested_count("가방 4개 보여줘") == 4 and L.requested_count("코트 두 벌") == 2, "다중 개수 파싱")
+    # hard override: even if model calls search_and_try_on on a view-only request, it MUST emit browse_item (never import_and_wear)
+    orig_expand = F.expand_product_queries
+    F.expand_product_queries = lambda q, c, n, a=None: [(f"{q} 모델{i}", c or "accessory") for i in range(1, n + 1)]
+    F.search_and_create_garment = lambda q, cat, *a: {"name": q[-20:], "brand": "Miu Miu", "category": "accessory", "price": "3,200,000원", "retailer": "미우미우 공식몰", "slot": "bag", "image": "", "cutout": ""}
+    out_br = len(ws.out)
+    for m in (HEARD("입히진 말고 보여주기만 해 봐."), CALL("search_and_try_on", {"items": [{"query": "미우미우 미니백", "category": "accessory"}]}, "br1")):
+        c.script.put_nowait(m)
+    await asyncio.sleep(0.35); c.script.put_nowait(SC(turn_complete=True)); await asyncio.sleep(0.05)
+    br_msgs = ws.out[out_br:]
+    br_kinds = [m["type"] for m in br_msgs]
+    ok(br_kinds.count("browse_item") == 3 and "import_and_wear" not in br_kinds, f"보기 전용 강제 전환(입힘0, 카드3): {br_kinds}")
+    # empty-promise / followup '찾아봐.' rescue for Miu Miu bags (even right after previous search's search_done)
+    out_mm = len(ws.out)
+    for m in (HEARD("난 프라다 말고 미우미우 가방을 좀 몇 개 보고 싶어."), SAID("네, 바로 미우미우 가방으로 찾아볼게요."), SC(turn_complete=True)):
+        c.script.put_nowait(m)
+    await asyncio.sleep(0.35); c.script.put_nowait(SC(turn_complete=True)); await asyncio.sleep(0.05)
+    mm_msgs = [m for m in ws.out[out_mm:] if m["type"] == "browse_item"]
+    ok(len(mm_msgs) == 3 and all("프라다" not in m["garment"]["name"] and "미우미우" in m["garment"]["name"] for m in mm_msgs), f"빈말 시 미우미우 3개 자동 검색: {[m['garment']['name'] for m in mm_msgs]}")
+    # followup '찾아봐.' keeps browse-only mode (wear=False) and count=3 even if model invokes search_and_try_on
+    out_fu = len(ws.out)
+    for m in (HEARD("찾아봐."), CALL("search_and_try_on", {"items": [{"query": "미우미우 가방", "category": "accessory"}]}, "fu1")):
+        c.script.put_nowait(m)
+    await asyncio.sleep(0.35); c.script.put_nowait(SC(turn_complete=True)); await asyncio.sleep(0.05)
+    fu_kinds = [m["type"] for m in ws.out[out_fu:]]
+    ok(fu_kinds.count("browse_item") == 3 and "import_and_wear" not in fu_kinds, f"후속 찾아봐 보기전용 유지: {fu_kinds}")
+    # slotless '입히진 말고 보여주기만 해 봐.' extracts only the last question sentence from prev_stylist_said
+    b.prev_stylist_said = "크롭 니트와 스커트 비율이 돋보여요. 가볍게 들 미니백도 함께 볼까요?"
+    b.last_request_text = ""
+    b._garment_id_by_sig.clear()
+    b.closet["live-reused-1"] = {"name": "여성 미니백 모델1", "brand": "Miu Miu", "category": "accessory", "price": "3,200,000원", "retailer": "미우미우 공식몰", "price_checked": False}
+    b.profile["gender"] = "여성"
+    out_sl = len(ws.out)
+    for m in (HEARD("입히진 말고 보여주기만 해 봐."), SAID("알겠어요, 가벼운 미니백 보여드릴게요."), SC(turn_complete=True)):
+        c.script.put_nowait(m)
+    await asyncio.sleep(0.35); c.script.put_nowait(SC(turn_complete=True)); await asyncio.sleep(0.05)
+    sl_msgs = [m for m in ws.out[out_sl:] if m["type"] == "browse_item"]
+    sl_names = [m["garment"]["name"] for m in sl_msgs]
+    sl_ids = {m["garment"]["id"] for m in sl_msgs}
+    ok(len(sl_msgs) == 3 and all("미니백" in n and "니트" not in n for n in sl_names) and "live-reused-1" in sl_ids, f"직전 제안 문장 추출 + live ID 재사용: {sl_names} {sl_ids}")
+    # duplicate brand phrase cleanup
+    q_dup, c_dup = L._extract_try_on_query("미우미우 감성이 아닌 미우미우 브랜드의 가방을 찾으라고.", "여성")
+    ok(q_dup == "여성 미우미우 가방" and c_dup == "accessory", f"중복 브랜드명 정리: {q_dup!r} {c_dup!r}")
+    # email_look tool sends WS event with truthful compose message when SMTP is not configured
+    b.has_look = True
+    out_em = len(ws.out); say_em = len(say)
+    c.script.put_nowait(CALL("email_look", {"to": "dulee 골뱅이 google.com", "note": "오늘 룩"}, "em1"))
+    await asyncio.sleep(0.1)
+    em_ws = [m for m in ws.out[out_em:] if m["type"] == "email_look"]
+    em_tool = [s[1] for s in say[say_em:] if s[0] == "tool"]
+    ok(em_ws == [{"type": "email_look", "to": "dulee@google.com", "note": "오늘 룩"}] and any("SMTP" in str(x) for x in em_tool), f"이메일 툴 전달: {em_ws}")
+    F.expand_product_queries = orig_expand
+    # restore fast dummy garment search for subsequent tests
+    F.search_and_create_garment = lambda *a: (a[3]("Chanel", "새 재킷"), garment)[1]
     # eight sessions that each worked and then died: the customer never sees an error
     for i in range(8):
         c.script.put_nowait(SAID("네")); c.script.put_nowait(SC(turn_complete=True)); c.script.put_nowait(RuntimeError("1011 internal")); await asyncio.sleep(0.05)

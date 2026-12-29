@@ -543,6 +543,9 @@ code { padding: 1px 6px; border-radius: 6px; background: var(--fill); font-size:
 .share-to button:hover { background: #2b3138; }
 .share-to button:disabled { opacity: 0.45; cursor: default; }
 .share-to svg { width: 19px; height: 19px; fill: currentColor; stroke: none; }
+.share-email { margin-top: 12px; align-items: center; }
+.share-email input { font-size: 14.5px; }
+.share-email .btn { min-height: 40px; padding: 0 16px; }
 .share-status { margin-top: 14px; font-size: 14px; line-height: 1.5; }
 .share-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
 

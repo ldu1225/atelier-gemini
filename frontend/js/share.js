@@ -25,6 +25,10 @@
   let ready = null; // { file, png }
   let previewUrl = "";
   let run = 0;
+  let pendingEmailTo = "";
+  let emailConfigured = false;
+  const EMAIL_STORAGE_KEY = "atelier:last_email";
+  const EMAIL_RE = /^[^@\s<>"';,]+@[^@\s<>"';,]+\.[^@\s<>"';,]{2,}$/;
 
   /* ---------- caption ---------- */
 
@@ -296,6 +300,114 @@
     say(message, w ? null : { name: net.name, url });
   }
 
+  function fileToDataUrl(file) {
+    return new Promise((resolve) => {
+      if (!file) return resolve("");
+      const fr = new FileReader();
+      fr.onload = () => resolve(typeof fr.result === "string" ? fr.result : "");
+      fr.onerror = () => resolve("");
+      fr.readAsDataURL(file);
+    });
+  }
+
+  function buildEmailPayload(to, caption, items) {
+    const safeItems = (items || []).map((it) => ({
+      brand: String(it.brand || "").trim().slice(0, 60),
+      name: String(it.name || "").trim().slice(0, 120),
+      price: String(it.price || "").trim().slice(0, 40),
+      retailer: String(it.retailer || "").trim().slice(0, 60),
+      size: String(it.size || "").trim().slice(0, 40),
+      page: /^https?:\/\//i.test(String(it.page || "")) ? String(it.page).slice(0, 500) : "",
+    }));
+    const subject = "[Atelier Gemini] 오늘의 룩";
+    const lines = [caption || "Atelier Gemini에서 정리한 추천 룩입니다."];
+    if (safeItems.length) {
+      lines.push("", "[아이템 목록]");
+      for (const it of safeItems) {
+        const title = itemLabel(it);
+        const meta = [it.price, it.retailer, it.size ? `추천 ${it.size}` : ""].filter(Boolean).join(" · ");
+        lines.push(`- ${title}${meta ? ` (${meta})` : ""}`);
+        if (it.page) lines.push(`  ${it.page}`);
+      }
+    }
+    return { to, subject, caption, items: safeItems, fullBody: lines.join("\n") };
+  }
+
+  function composeEmailUrl(to, subject, body) {
+    const trimmed = body.length > 1600 ? `${body.slice(0, 1590)}…` : body;
+    if (matchMedia("(pointer: coarse)").matches) {
+      return {
+        name: "메일 앱",
+        url: `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(trimmed)}`,
+        truncated: body.length > 1600,
+      };
+    }
+    return {
+      name: "Gmail",
+      url: `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(trimmed)}`,
+      truncated: body.length > 1600,
+    };
+  }
+
+  async function sendEmail(toOverride) {
+    const input = $("share-email-to");
+    const btn = $("share-email-btn");
+    const to = String(toOverride !== undefined ? toOverride : input ? input.value : "").trim();
+    if (!EMAIL_RE.test(to)) {
+      say("올바른 이메일 주소를 입력해 주세요. (예: dulee@google.com)");
+      if (input) input.focus();
+      return;
+    }
+    try { localStorage.setItem(EMAIL_STORAGE_KEY, to); } catch {}
+    if (input && input.value !== to) input.value = to;
+    const caption = ($("share-caption") ? $("share-caption").value : "").trim();
+    const items = (look && Array.isArray(look.items) ? look.items : []);
+    const payload = buildEmailPayload(to, caption, items);
+    if (btn) btn.disabled = true;
+    say(`${to}로 이메일을 준비하고 있습니다...`);
+    try {
+      const image_data_url = emailConfigured && ready && ready.file ? await fileToDataUrl(ready.file) : "";
+      const res = await fetch("/api/share/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          to: payload.to,
+          subject: payload.subject,
+          caption: payload.caption,
+          items: payload.items,
+          image_data_url,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.sent) {
+        say(`${to}로 룩 이메일을 발송했습니다.`);
+        return;
+      }
+      if (res.ok && data.mode === "compose") {
+        let imgNote = "";
+        if (ready && ready.png && (await copyImage(ready.png))) {
+          imgNote = " 이미지를 클립보드에 복사했으니 본문에 붙여넣으세요(Ctrl+V 또는 ⌘V).";
+        } else if (ready && ready.file) {
+          download(ready.file);
+          imgNote = " 이미지를 저장했으니 메일에 첨부하세요.";
+        }
+        const target = composeEmailUrl(to, payload.subject, payload.fullBody);
+        if (target.truncated) await copyText(payload.fullBody);
+        openTab(
+          target,
+          target.url,
+          `서버 자동 발송(SMTP)이 아직 설정되지 않아 ${to} 수신 작성 창을 열었습니다. 보내기 버튼만 눌러 주세요.${imgNote}`
+        );
+        return;
+      }
+      say(data.detail || "이메일 전송에 실패했습니다. 잠시 후 다시 시도해 주세요.");
+    } catch {
+      say("네트워크 오류로 이메일 요청에 실패했습니다.");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   /* ---------- actions ---------- */
 
   async function systemShare(data) {
@@ -361,22 +473,59 @@
       $("share-image").src = previewUrl;
       $("share-image").hidden = false;
       setReady(made);
+      if (pendingEmailTo) {
+        const to = pendingEmailTo;
+        pendingEmailTo = "";
+        sendEmail(to);
+      }
     } catch (err) {
-      if (id === run) say(err.message);
+      if (id === run) {
+        say(err.message);
+        if (pendingEmailTo) {
+          const to = pendingEmailTo;
+          pendingEmailTo = "";
+          sendEmail(to);
+        }
+      }
     }
   }
 
   function open(target, options = {}) {
-    look = { photo: target.photo, cutout: target.cutout, box: target.box, room: ROOM_URL.test(target.room || "") ? target.room : "", items: target.items || [] };
+    look = { photo: target.photo || "", cutout: target.cutout || "", box: target.box, room: ROOM_URL.test(target.room || "") ? target.room : "", items: target.items || [] };
     format = options.format === "story" ? "story" : "feed";
     const custom = typeof options.caption === "string" ? options.caption.replace(/\r\n/g, "\n").trim().slice(0, 800) : "";
     $("share-image").hidden = true;
     $("share-caption").value = custom || defaultCaption(look.items);
+    const emailInput = $("share-email-to");
+    if (emailInput) {
+      let saved = "";
+      try { saved = localStorage.getItem(EMAIL_STORAGE_KEY) || ""; } catch {}
+      emailInput.value = options.emailTo || saved;
+    }
+    pendingEmailTo = options.autoEmail && options.emailTo ? options.emailTo : "";
     if (!$("share-sheet").open) $("share-sheet").showModal();
+    if (!look.photo && !look.cutout) {
+      setReady(null);
+      say("텍스트와 구매 링크로 이메일을 보낼 수 있습니다.");
+      if (pendingEmailTo) {
+        const to = pendingEmailTo;
+        pendingEmailTo = "";
+        sendEmail(to);
+      }
+      return;
+    }
     const hint = options.network && NETWORKS[options.network]
       ? `${NETWORKS[options.network].name} 버튼을 눌러 바로 공유하세요.`
       : "";
     draw(hint);
+  }
+
+  function emailLook(target, to, note) {
+    open(target || { items: [] }, { caption: note || "", emailTo: to || "", autoEmail: Boolean(to) });
+  }
+
+  function setEmailConfigured(on) {
+    emailConfigured = on === true;
   }
 
   function wire() {
@@ -406,8 +555,16 @@
       const text = $("share-caption").value.trim();
       if (!(await systemShare(text ? { files: [ready.file], text } : { files: [ready.file] }))) say(SHARE_FAILED);
     });
+    const emailForm = $("share-email-form");
+    if (emailForm) {
+      emailForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        sendEmail();
+      });
+    }
     $("share-sheet").addEventListener("close", () => {
       run++;
+      pendingEmailTo = "";
       setReady(null);
       URL.revokeObjectURL(previewUrl);
       previewUrl = "";
@@ -416,5 +573,5 @@
   }
 
   document.addEventListener("DOMContentLoaded", wire);
-  window.AtelierShare = { open, fitCaption, cost };
+  window.AtelierShare = { open, emailLook, setEmailConfigured, fitCaption, cost };
 })();

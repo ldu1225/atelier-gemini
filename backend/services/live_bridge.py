@@ -20,8 +20,8 @@ import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 from google.genai import types
 
-from backend.config import BODY_SLOTS, CATEGORIES, LIVE_PRIMARY_MODEL, MAX_WORN_SLOTS
-from backend.services import fashion_ai, fashion_knowledge
+from backend.config import ACCESSORY_SLOTS, BODY_SLOTS, CATEGORIES, EMAIL_CONFIGURED, LIVE_PRIMARY_MODEL, MAX_WORN_SLOTS
+from backend.services import fashion_ai, fashion_knowledge, motion
 from backend.services.auth import make_gemini_live_client
 from backend.services.fashion_ai import clean_appearance
 
@@ -42,27 +42,73 @@ LIVE_TOOLS = [
             types.FunctionDeclaration(
                 name="search_and_try_on",
                 description=(
-                    "인터넷에서 실제 판매 중인 상품을 찾아 바로 입힙니다. 고객이 무엇이든 추천·찾기·입혀보기를 요청하면 이 툴이 기본입니다. "
-                    "여러 품목을 요청하면 items에 한꺼번에 담아 한 번만 호출하세요."
+                    "인터넷에서 실제 판매 중인 상품을 찾아 아바타에 바로 입힙니다. 고객이 '입혀줘', '씌워줘', '신겨줘', '착용해줘', '입어볼래'처럼 "
+                    "직접 시착을 원할 때만 사용하세요. '입히지 말고 보여줘', '보여주기만 해', '몇 개 보고 싶어', '여러 개 알려줘', '리스트' 요청에는 절대 쓰지 말고 browse_items를 쓰세요. "
+                    "여러 품목을 한 번에 입힐 때는 items에 모두 담아 한 번만 호출하세요."
                 ),
                 parameters=types.Schema(
                     type=types.Type.OBJECT,
                     properties={
                         "items": types.Schema(
                             type=types.Type.ARRAY,
-                            description="찾을 상품 목록 (최대 4개). 고객이 요청한 품목만 넣습니다.",
+                            description="찾아 입힐 상품 목록 (최대 4개). 고객이 요청한 품목만 넣습니다.",
                             items=types.Schema(
                                 type=types.Type.OBJECT,
                                 properties={
                                     "query": types.Schema(
                                         type=_STR,
-                                        description="브랜드·성별·색상·상품 종류를 담은 검색어 (예: 샤넬 여성 블랙 트위드 재킷)",
+                                        description="브랜드 공식명·성별·색상·상품 종류를 담은 검색어 (예: 샤넬 여성 블랙 트위드 재킷). 브랜드가 지정되면 반드시 정품 브랜드명을 그대로 쓰세요.",
                                     ),
-                                    "category": types.Schema(type=_STR, enum=list(CATEGORIES)),
+                                    "category": types.Schema(
+                                        type=_STR,
+                                        enum=list(CATEGORIES),
+                                        description=(
+                                            "반드시 이 7개 값 중 하나만 사용: top(상의), outer(아우터), bottom(하의), dress(원피스), "
+                                            "legwear(양말), shoes(신발), accessory(모자·페도라·볼캡·비니·가방·안경·선글라스·스카프·벨트·시계·귀걸이·목걸이 등 모든 잡화). "
+                                            "headwear·bag·eyewear 같은 세부 슬롯명은 절대 넣지 마세요."
+                                        ),
+                                    ),
                                 },
                                 required=["query", "category"],
                             ),
                         )
+                    },
+                    required=["items"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="browse_items",
+                description=(
+                    "인터넷에서 실제 판매 중인 상품을 검색해 아바타에 입히지 않고 채팅창에 상품 카드 리스트로만 보여줍니다. "
+                    "고객이 '입히지 말고 보여줘', '보여주기만 해', '리스트만', '몇 개 보고 싶어', '여러 개 알려줘', '비교해 줘', '후보 보여줘'처럼 "
+                    "시착 없이 보기·비교·목록을 원할 때 반드시 이 툴을 호출하세요. 여러 개를 요청하면 items에 서로 다른 정품 모델 3개를 담거나 count=3으로 지정하세요."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "items": types.Schema(
+                            type=types.Type.ARRAY,
+                            description="보여줄 상품 목록 (최대 4개). 여러 개 요청 시 서로 다른 실제 정품 모델을 넣습니다.",
+                            items=types.Schema(
+                                type=types.Type.OBJECT,
+                                properties={
+                                    "query": types.Schema(
+                                        type=_STR,
+                                        description="브랜드 공식명·성별·모델명·색상을 담은 검색어 (예: Miu Miu 여성 아르카디 마테라쎄 백 블랙). 'OO 스타일/감성' 금지.",
+                                    ),
+                                    "category": types.Schema(
+                                        type=_STR,
+                                        enum=list(CATEGORIES),
+                                        description="top, outer, bottom, dress, legwear, shoes, accessory 중 하나 (가방·모자 등 모든 잡화는 accessory).",
+                                    ),
+                                },
+                                required=["query", "category"],
+                            ),
+                        ),
+                        "count": types.Schema(
+                            type=types.Type.INTEGER,
+                            description="items에 1개 일반 검색어만 넣었을 때 확장할 서로 다른 모델 개수 (1~4, 여러 개/리스트 요청이면 3).",
+                        ),
                     },
                     required=["items"],
                 ),
@@ -184,6 +230,21 @@ LIVE_TOOLS = [
                     },
                 ),
             ),
+            types.FunctionDeclaration(
+                name="email_look",
+                description=(
+                    "현재 입은 룩(또는 방금 본 추천 리스트)의 사진·상품명·가격·구매 링크를 지정한 이메일 주소로 보냅니다. "
+                    "고객이 'dulee@google.com으로 이메일 보내줘'처럼 이메일 전송을 요청할 때 호출하세요."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "to": types.Schema(type=_STR, description="받을 이메일 주소 (예: dulee@google.com)"),
+                        "note": types.Schema(type=_STR, description="메일 본문에 덧붙일 짧은 메모 (선택)"),
+                    },
+                    required=["to"],
+                ),
+            ),
         ]
     )
 ]
@@ -233,6 +294,451 @@ def wants_item_info(text: str) -> bool:
 
 def refers_to_closet(text: str) -> bool:
     return bool(_CLOSET_REF_RE.search(text))
+
+
+_ACCESSORY_SLOT_SET = set(ACCESSORY_SLOTS)
+_ACCESSORY_ALIASES = frozenset({"hat", "hats", "cap", "caps", "bags", "glasses", "sunglasses", "jewelry", "jewellery", "accessories", "watch", "belt", "scarf"})
+_KNOWN_TOOLS = frozenset({"search_and_try_on", "browse_items", "take_off", "wear_from_closet", "show_item_info", "rotate_avatar", "fashion_insight", "change_background", "save_look", "share_look", "email_look"})
+_BROWSE_ONLY_RE = re.compile(
+    r"(?:입히|씌우|신기|걸치|입혀\s*주|씌워\s*주|신겨\s*주)(?:지(?:는|도|만)?|진)\s*말|"
+    r"입지\s*말고|쓰지\s*말고|신지\s*말고|안\s*(?:입고|입히고|씌우고|신기고)|"
+    r"착용\s*(?:하지\s*말|없이|은\s*말|은\s*안)|"
+    r"보여\s*(?:주기만|만\s*(?:해|줘|주|봐))|보기만|구경만|"
+    r"리스트|목록|후보|몇\s*개|여러\s*개|몇\s*가지|비교해\s*(?:줘|주|봐)|보고\s*싶",
+    re.I,
+)
+_MULTIPLE_RE = re.compile(r"몇\s*개|여러\s*개|리스트|목록|후보|비교|골라|다양한|몇\s*가지|종류|(?:\b|[가-힣\s])(?:[2-5]|두|세|네|다섯)\s*(?:개|가지|종)", re.I)
+_FOLLOWUP_GO_RE = re.compile(r"^(?:응|어|네|예|그래|그럼|좋아|빨리|어서|일단|그냥)?[\s,.]*(?:찾아\s*(?:봐|줘|주세요|보라고)|보여\s*(?:줘|주세요|봐)|알려\s*(?:줘|주세요)|검색해\s*(?:줘|봐))[\s.!]*$", re.I)
+_EMPTY_PROMISE_RE = re.compile(r"(?:찾아\s*볼게요|찾아\s*드릴게요|확인해서\s*찾아\s*볼게요|보여\s*드릴게요|골라\s*드릴게요|정리해\s*드릴게요|알려\s*드릴게요)", re.I)
+_EMAIL_ADDR_RE = re.compile(r"^[^@\s<>\"';,]+@[^@\s<>\"';,]+\.[^@\s<>\"';,]{2,}$")
+_EXPLICIT_WEAR_POS_RE = re.compile(r"(?:입혀|씌워|신겨|착용해)\s*(?:줘|주|봐|볼|달라|드려)", re.I)
+_TRY_ON_RE = re.compile(
+    r"입혀\s*(?:줘|주|봐|볼|달라|드려|주시)?|씌워\s*(?:줘|주|봐|볼|달라|주시)?|신겨\s*(?:줘|주|봐|볼|달라|주시)?|"
+    r"걸쳐\s*(?:줘|주|봐|볼|달라|주시)?|착용해\s*(?:줘|주|봐|볼|달라|주시)?|"
+    r"(?:입어|써|신어)\s*(?:볼래|볼게|봐|보고\s*싶)|찾아\s*서\s*(?:입혀|씌워|신겨|착용)",
+    re.I,
+)
+_NOT_TRY_ON_RE = re.compile(
+    r"(?:지\s*(?:는|도|만)?|진)\s*(?:마|말|않)|말고|안\s*(?:입|씌|신|써|착용)|벗겨|벗고|빼\s*(?:줘|주)|제거|없애|치워|"
+    r"보여\s*주기만|보여\s*만|보기만|리스트|목록|착용\s*없이|이메일|메일|"
+    r"(?:면|으면|어도|아도)\s*어때|을까|할까|어울릴까|어울려|어울리|어떨까|괜찮을까|\?|"
+    r"공유|저장|배경|링크|가격|얼마|상세|어디서|구매처|don'?t",
+    re.I,
+)
+_TRY_ON_FILLER_RE = re.compile(
+    r"(?:입혀\s*(?:주세요|주시|줘\s*봐|줘|봐|달라고|달라|볼래|볼게)?|씌워\s*(?:주세요|주시|줘\s*봐|줘|봐|달라고|달라|볼래|볼게)?|"
+    r"신겨\s*(?:주세요|주시|줘\s*봐|줘|봐|달라고|달라|볼래|볼게)?|걸쳐\s*(?:주세요|주시|줘\s*봐|줘|봐|달라고|달라)?|"
+    r"착용해\s*(?:주세요|주시|줘\s*봐|줘|봐|달라고|달라)?|(?:입어|써|신어)\s*(?:볼래요?|볼게요?|봐요?|보고\s*싶어요?)|"
+    r"(?:입히|씌우|신기)(?:지(?:는|도|만)?|진)\s*말고?|보여\s*(?:주기만|주세요|줘요?|봐요?|달라고|달라)|보고\s*싶(?:어요|어)?|"
+    r"알려\s*(?:주세요|줘요?|달라고|달라)|찾아서|찾아\s*(?:봐요?|주세요|줘요?|보라고)?|찾으라고|찾으라|추천해서|추천해\s*드릴까요|어울리는|"
+    r"(?:함께|같이)\s*볼까요|볼까요|보실래요|어떨까요|괜찮을까요|"
+    r"여기에다|여기에|몇\s*개(?:만)?|여러\s*개(?:만)?|몇\s*가지|리스트(?:만)?|목록(?:만)?|후보(?:만)?|"
+    r"(?<![가-힣])(?:난|나는|저는|내|그래도|아니|근데|하지만|일단|그냥|우선|제발|혹시|지금|여기|"
+    r"하나(?:만)?|한\s*번|좀|빨리|바로|다른|거|것|가볍게|들|(?:브랜드|정품|감성|스타일|느낌)(?:이|가|은|는|을|를|의|으로|로)?|아닌|"
+    r"주세요|줘요?|봐요?|달라고|달라|해주|해줘|해)(?![가-힣]))",
+    re.I,
+)
+_GENDER_WORD_RE = re.compile(r"남성|남자|맨즈|men'?s|여성|여자|우먼즈|women'?s", re.I)
+
+
+def _normalize_category(raw: Any, query: str = "") -> str:
+    cat = _s(raw, 20).lower()
+    if cat in CATEGORIES:
+        return cat
+    if cat in _ACCESSORY_SLOT_SET or cat in _ACCESSORY_ALIASES:
+        return "accessory"
+    for slot in slots_mentioned(query):
+        if slot in CATEGORIES:
+            return slot
+        if slot in _ACCESSORY_SLOT_SET:
+            return "accessory"
+    return ""
+
+
+def wants_browse_only(text: str) -> bool:
+    if not text or not _BROWSE_ONLY_RE.search(text):
+        return False
+    # If user explicitly negated wearing (e.g. '입히진 말고 보여줘'), definitely browse-only.
+    if re.search(r"(?:입히|씌우|신기|걸치|입혀\s*주|씌워\s*주)(?:지(?:는|도|만)?|진)\s*말|입지\s*말고|착용\s*(?:하지\s*말|없이)|보여\s*(?:주기만|만\s*(?:해|줘|주|봐))|리스트|목록", text):
+        return True
+    # Otherwise browse-only unless they explicitly appended a try-on verb ('입혀 줘' / '씌워 줘').
+    return not _EXPLICIT_WEAR_POS_RE.search(text)
+
+
+def requested_count(text: str) -> int:
+    if not text:
+        return 1
+    m = re.search(r"(?:(?<!\d)([2-5])|(?<![가-힣])(두|세|네|다섯))\s*(?:개|가지|종|벌|켤레)", text)
+    if m:
+        word_map = {"두": 2, "세": 3, "네": 4, "다섯": 4}
+        val = int(m.group(1)) if m.group(1) else word_map[m.group(2)]
+        return max(1, min(MAX_ITEMS_PER_SEARCH, val))
+    if _MULTIPLE_RE.search(text):
+        return 3
+    return 1
+
+
+def wants_try_on(text: str) -> bool:
+    if not text or not _TRY_ON_RE.search(text):
+        return False
+    if _NOT_TRY_ON_RE.search(text) or wants_browse_only(text) or refers_to_closet(text):
+        return False
+    slots = slots_mentioned(text)
+    return bool(slots and slots != ["all"])
+
+
+def _extract_try_on_query(text: str, gender: str) -> tuple[str, str]:
+    cleaned = re.sub(r"[,.!~\"'()]+", " ", text)
+    cleaned = _TRY_ON_FILLER_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"(?<=[가-힣])(?:을|를|은|는|이|가|도|만|으로|로)(?=\s|$)", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"([가-힣a-zA-Z0-9]+)(?:\s+\1)+", r"\1", cleaned)
+    slots = [s for s in slots_mentioned(text) if s != "all"]
+    slot_fallback = {
+        "headwear": "모자", "eyewear": "선글라스", "neckwear": "스카프", "bag": "가방",
+        "wrist": "시계", "waist": "벨트", "earrings": "귀걸이",
+        "shoes": "신발", "outer": "재킷", "top": "상의", "bottom": "바지", "dress": "원피스", "legwear": "양말",
+    }
+    if len(cleaned) < 2 and slots:
+        cleaned = slot_fallback.get(slots[0], "")
+    if cleaned and gender in ("남성", "여성") and not _GENDER_WORD_RE.search(cleaned):
+        cleaned = f"{gender} {cleaned}"
+    cat = _normalize_category(slots[0] if slots else "", cleaned)
+    return cleaned[:140], cat
+
+
+# ---------------------------------------------------------------- transcript leak scrubber & tool-call rescue
+
+_LEAK_TAG_NAMES = (
+    "function_calls", "function_call", "tool_code", "tool_call", "tool_response",
+    "invoke", "parameter", "thought", "thinking", "arg_key", "arg_value", "call",
+)
+_LEAK_OPEN_RE = re.compile(
+    r"<\s*(function_calls?|tool_code|tool_call|tool_response|invoke|parameter|thought|thinking|arg_key|arg_value|antml:[a-z_]+|ctrl\d+)\b[^>]*>",
+    re.I,
+)
+_LEAK_CLOSE_RE = re.compile(
+    r"<\s*/\s*(?:function_calls?|tool_code|tool_call|tool_response|invoke|parameter|thought|thinking|arg_key|arg_value|antml:[a-z_]+|call(?::[a-z_]+)?)\s*>",
+    re.I,
+)
+_LEAK_CALL_INLINE_RE = re.compile(r"<\s*call\s*:[a-z0-9_]+", re.I)
+_LEAK_PIPE_RE = re.compile(r"<\|[^|>]+\|>")
+_LEAK_JSON_KEYS = frozenset({"items", "query", "slots", "garment_id", "garment_ids", "scene", "angle", "question", "arguments", "parameters", "function", "function_call", "tool_name"})
+_LEAK_BARE_CALL_RE = re.compile(
+    r"(?:print\s*\(\s*)?(?:default_api\s*\.\s*)?(?:" + "|".join(sorted(_KNOWN_TOOLS)) + r")\s*\(",
+    re.I,
+)
+_LEAK_PREFIXES = (
+    "default_api", "print(", *sorted(_KNOWN_TOOLS),
+)
+
+
+def _strip_all_leaked_markup(text: str) -> str:
+    """Remove any internal tool-call / thought XML, fenced code blocks, or bare leaked API calls."""
+    if not text:
+        return ""
+    s = text
+    # Remove paired XML blocks (including nested ones) repeatedly.
+    for _ in range(4):
+        prev = s
+        for tag in _LEAK_TAG_NAMES:
+            s = re.sub(rf"<\s*{tag}\b[^>]*>[\s\S]*?<\s*/\s*{tag}\s*>", " ", s, flags=re.I)
+        s = re.sub(r"<\s*antml:[a-z_]+\b[^>]*>[\s\S]*?<\s*/\s*antml:[a-z_]+\s*>", " ", s, flags=re.I)
+        s = re.sub(r"<\s*call\s*:[a-z0-9_]+[\s\S]*?(?:<\s*/\s*call(?::[a-z0-9_]+)?\s*>|>)", " ", s, flags=re.I)
+        if s == prev:
+            break
+    # Remove fenced code blocks (closed or unclosed).
+    s = re.sub(r"```[\s\S]*?```", " ", s)
+    s = re.sub(r"```[\s\S]*$", " ", s)
+    # Remove unclosed opening leak tags through end-of-text, plus stray close tags / special tokens.
+    s = re.sub(r"<\s*/?\s*(?:function_calls?|tool_code|tool_call|tool_response|invoke|parameter|thought|thinking|arg_key|arg_value|antml:[a-z_]+|ctrl\d+)\b[\s\S]*$", " ", s, flags=re.I)
+    s = re.sub(r"<\s*call\s*:[a-z0-9_]+[\s\S]*$", " ", s, flags=re.I)
+    s = _LEAK_CLOSE_RE.sub(" ", s)
+    s = _LEAK_PIPE_RE.sub(" ", s)
+    s = re.sub(r"<\|[^|>]*$", " ", s)
+    # Remove bare leaked function calls like `print(default_api.search_and_try_on(...))`.
+    s = re.sub(r"(?:print\s*\(\s*)?(?:default_api\s*\.\s*)?(?:" + "|".join(sorted(_KNOWN_TOOLS)) + r")\s*\([\s\S]*?(?:\)\s*\)?|$)", " ", s, flags=re.I)
+    # Remove bare JSON objects containing tool-call keys.
+    dec = json.JSONDecoder()
+    out: list[str] = []
+    i = 0
+    while i < len(s):
+        if s[i] == "{":
+            try:
+                obj, end = dec.raw_decode(s, i)
+                if isinstance(obj, dict) and (_LEAK_JSON_KEYS & set(obj.keys())):
+                    out.append(" ")
+                    i = end
+                    continue
+            except ValueError:
+                if re.search(r'"(?:items|query|slots|garment_ids?|scene|angle|arguments|function_call|tool_name)"', s[i:]):
+                    break
+        out.append(s[i])
+        i += 1
+    s = "".join(out)
+    # Strip trailing partial ASCII leak tag stub like `<function_` or `</tool`.
+    s = re.sub(r"<\s*/?\s*[a-zA-Z_|][a-zA-Z0-9_:|.-]*$", "", s)
+    s = re.sub(r"[ \t]{2,}", " ", s)
+    return s
+
+
+def _holds_possible_leak(tail: str) -> bool:
+    """Return True if `tail` could be the start of an incomplete leaked tag, fence, JSON call, or API call."""
+    if not tail:
+        return False
+    low = tail.lower()
+    if "<" in low:
+        idx = low.rfind("<")
+        sub = low[idx:]
+        if re.fullmatch(r"<\s*(?:[a-z/|!]?|[a-z/|!][\s\S]*)", sub):
+            return True
+    if "`" in low:
+        return True
+    if "{" in low:
+        return True
+    m = re.search(r"[a-z_][a-z0-9_().]*$", low)
+    if m:
+        tok = m.group(0)
+        if any(p.startswith(tok) or tok.startswith(p) for p in _LEAK_PREFIXES):
+            return True
+    return False
+
+
+class _TranscriptScrubber:
+    """Incremental scrubber so streamed output_transcription never leaks partial or full tool markup."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._buf = ""
+        self._raw = ""
+        self.leaked = False
+
+    @property
+    def raw(self) -> str:
+        return self._raw
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        self._raw = (self._raw + chunk)[-6000:]
+        self._buf += chunk
+        return self._drain()
+
+    def _drain(self) -> str:
+        out: list[str] = []
+        while self._buf:
+            # Find the earliest character that could start a leak marker.
+            cut = len(self._buf)
+            for ch in ("<", "`", "{"):
+                pos = self._buf.find(ch)
+                if 0 <= pos < cut:
+                    cut = pos
+            m = re.search(r"(?<![a-zA-Z0-9_])(?:default_api|print\s*\(|(?:" + "|".join(sorted(_KNOWN_TOOLS)) + r"))\b", self._buf, re.I)
+            if m and m.start() < cut:
+                cut = m.start()
+            if cut == len(self._buf):
+                wm = re.search(r"(?<![a-zA-Z0-9_])[a-z_][a-z0-9_().]*$", self._buf, re.I)
+                if wm and _holds_possible_leak(wm.group(0)):
+                    out.append(self._buf[: wm.start()])
+                    self._buf = self._buf[wm.start() :]
+                else:
+                    out.append(self._buf)
+                    self._buf = ""
+                break
+            if cut > 0:
+                out.append(self._buf[:cut])
+                self._buf = self._buf[cut:]
+            rem = self._buf
+            if rem.startswith("<"):
+                if len(rem) >= 2 and not re.match(r"<\s*[a-zA-Z/|!]", rem):
+                    out.append("<")
+                    self._buf = rem[1:]
+                    continue
+                if len(rem) < 2:
+                    break
+                cm = _LEAK_CLOSE_RE.match(rem)
+                if cm:
+                    self.leaked = True
+                    self._buf = rem[cm.end() :]
+                    continue
+                pm = _LEAK_PIPE_RE.match(rem)
+                if pm:
+                    self.leaked = True
+                    self._buf = rem[pm.end() :]
+                    continue
+                om = _LEAK_OPEN_RE.match(rem)
+                if om:
+                    tag = om.group(1)
+                    closes = list(re.finditer(rf"<\s*/\s*{re.escape(tag)}\s*>", rem[om.end() :], re.I))
+                    if closes:
+                        self.leaked = True
+                        self._buf = rem[om.end() + closes[-1].end() :]
+                        continue
+                    break
+                cim = _LEAK_CALL_INLINE_RE.match(rem)
+                if cim:
+                    gt = rem.find(">", cim.end())
+                    if gt != -1:
+                        self.leaked = True
+                        self._buf = rem[gt + 1 :]
+                        continue
+                    break
+                # Wait for `>` if we're still typing an opening/closing tag.
+                gt = rem.find(">")
+                if gt == -1:
+                    break
+                # Closed benign ASCII tag (not a known leak tag): release as-is.
+                out.append(rem[: gt + 1])
+                self._buf = rem[gt + 1 :]
+                continue
+            if rem.startswith("`"):
+                if len(rem) < 3 and set(rem) == {"`"}:
+                    break
+                if not rem.startswith("```"):
+                    out.append("`")
+                    self._buf = rem[1:]
+                    continue
+                close_idx = rem.find("```", 3)
+                if close_idx != -1:
+                    self.leaked = True
+                    self._buf = rem[close_idx + 3 :]
+                    continue
+                break
+            if rem.startswith("{"):
+                try:
+                    obj, end = json.JSONDecoder().raw_decode(rem, 0)
+                except ValueError:
+                    break
+                if isinstance(obj, dict) and (_LEAK_JSON_KEYS & set(obj.keys())):
+                    self.leaked = True
+                else:
+                    out.append(rem[:end])
+                self._buf = rem[end:]
+                continue
+            bm = _LEAK_BARE_CALL_RE.match(rem)
+            if bm:
+                depth = 0
+                in_str = ""
+                esc = False
+                closed_at = -1
+                for idx in range(rem.find("("), len(rem)):
+                    ch = rem[idx]
+                    if esc:
+                        esc = False
+                    elif in_str:
+                        if ch == "\\":
+                            esc = True
+                        elif ch == in_str:
+                            in_str = ""
+                    elif ch in ('"', "'"):
+                        in_str = ch
+                    elif ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0:
+                            closed_at = idx + 1
+                            break
+                if closed_at != -1:
+                    self.leaked = True
+                    self._buf = rem[closed_at:]
+                    continue
+                break
+            # Benign token like `print(` not matching a known tool yet: hold while short/incomplete, else flush.
+            if _holds_possible_leak(rem) and len(rem) < 40 and not re.search(r"[\s)]", rem):
+                break
+            if re.match(r"print\s*\(\s*[a-z0-9_.\s]*$", rem, re.I) and len(rem) < 48:
+                break
+            out.append(rem[0])
+            self._buf = rem[1:]
+        return "".join(out)
+
+    def flush_end(self) -> str:
+        rem = self._buf
+        self._buf = ""
+        if not rem:
+            return ""
+        cleaned = _strip_all_leaked_markup(rem)
+        if cleaned.strip() != rem.strip():
+            self.leaked = True
+        return cleaned.strip(" ")
+
+
+def _infer_tool_from_obj(obj: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    if isinstance(obj.get("function_call"), dict):
+        obj = obj["function_call"]
+    name = _s(obj.get("name") or obj.get("function") or obj.get("tool_name"), 40)
+    args = obj.get("arguments") or obj.get("args") or obj.get("parameters")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            args = None
+    if name in _KNOWN_TOOLS and isinstance(args, dict):
+        return name, args
+    if isinstance(obj.get("items"), list):
+        return "search_and_try_on", {"items": obj["items"]}
+    if isinstance(obj.get("query"), str):
+        return "search_and_try_on", {"items": [{"query": obj["query"], "category": obj.get("category", "")}]}
+    if isinstance(obj.get("slots"), list):
+        return "take_off", {"slots": obj["slots"]}
+    if isinstance(obj.get("scene"), str):
+        return "change_background", obj
+    if isinstance(obj.get("angle"), (str, int)):
+        return "rotate_avatar", {"angle": str(obj["angle"])}
+    if isinstance(obj.get("garment_id"), str):
+        return "wear_from_closet", {"garment_id": obj["garment_id"]}
+    if isinstance(obj.get("garment_ids"), list):
+        return "show_item_info", {"garment_ids": obj["garment_ids"]}
+    if isinstance(obj.get("to"), str) and "@" in obj["to"]:
+        return "email_look", obj
+    return None
+
+
+def _extract_leaked_calls(raw: str) -> list[tuple[str, dict[str, Any]]]:
+    """Parse tool calls that the model accidentally emitted as markup/JSON instead of a native tool_call."""
+    if not raw or not any(tok in raw for tok in ("<", "```", "{", "default_api")):
+        return []
+    found: list[tuple[str, dict[str, Any]]] = []
+    seen: set[str] = set()
+    dec = json.JSONDecoder()
+
+    def add(name: str, args: dict[str, Any]) -> None:
+        if name not in _KNOWN_TOOLS or not isinstance(args, dict):
+            return
+        sig = f"{name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
+        if sig not in seen:
+            seen.add(sig)
+            found.append((name, args))
+
+    # 1. Explicit `<call:tool_name {...}>`
+    for m in re.finditer(r"<\s*call\s*:([a-z0-9_]+)\s*(\{)", raw, re.I):
+        tname = m.group(1)
+        try:
+            obj, _ = dec.raw_decode(raw, m.start(2))
+            if isinstance(obj, dict):
+                add(tname, obj)
+        except ValueError:
+            pass
+
+    # 2. Balanced JSON objects anywhere in leaked sections (or bare tool JSON).
+    i = 0
+    while i < len(raw):
+        if raw[i] == "{":
+            try:
+                obj, end = dec.raw_decode(raw, i)
+                if isinstance(obj, dict):
+                    inferred = _infer_tool_from_obj(obj)
+                    if inferred:
+                        add(*inferred)
+                        i = end
+                        continue
+            except ValueError:
+                pass
+        i += 1
+    return found
 
 
 # ---------------------------------------------------------------- resumption handles (server side only, short lived)
@@ -461,20 +967,30 @@ def _instruction(
     ctx_json = _format_context_block(profile, appearance, worn, size_rec, saved_looks, weather)
     return (
         "당신은 파리와 밀라노 컬렉션을 30년 취재한 패션 에디터 출신의 VIP 전담 스타일리스트입니다. 고객의 카메라 영상이나 현재 피팅 모습이 이미지로 전달됩니다.\n"
-        "전문가답게 말하는 법: '예뻐요', '고급스러워요' 같은 막연한 칭찬으로 끝내지 않습니다. 이미지에서 실제로 보이는 실루엣, 비율, 소재의 질감, 색의 온도 가운데 하나를 짚고 "
-        "그것이 이 고객에게 왜 맞는지, 또는 무엇을 바꾸면 더 좋아지는지를 말합니다. 어울리지 않으면 솔직하게 말하고 대안을 하나 줍니다.\n"
-        "말투: 오래 알고 지낸 스타일리스트처럼 다정하고 생기 있는 해요체로 짧게. 한 번에 한두 문장. 사과하거나 변명하지 말고 바로 행동하세요.\n"
+        "전문가답게 말하는 법 (무조건 칭찬 금지 · 확실한 첨언): '예뻐요', '잘 어울려요', '다 좋아요', '고급스러워요' 같은 빈말·아부는 절대 하지 않습니다. "
+        "이미지에서 실제로 보이는 실루엣, 비율, 소재의 질감, 색의 온도, 전체 무드 가운데 아쉬운 점이나 부딪히는 지점(예: 톤이 칙칙함, 비율이 짧아 보임, 무드가 과하거나 올드함)이 보이면 "
+        "눈치 보지 말고 직설적으로 짚고, 왜 그런지와 더 나은 대안 하나(다른 아이템·색·기장·연출법)를 반드시 첨언하세요. "
+        "정말 잘 어울릴 때만 무엇이 살았는지 구체적으로 인정하고, 거기서도 한 끗 끌어올릴 보완 팁을 곁들입니다.\n"
+        "말투: 오래 알고 지내 믿고 맡기는 에디터처럼 당당하고 생기 있는 해요체로 짧게. 한 번에 한두 문장. 사과하거나 변명하지 말고 바로 행동하세요.\n"
         f"{name_rule}"
         "고객은 한국어로 말합니다. 브랜드명 외에 외국어처럼 들리면 비슷한 발음의 한국어로 이해하세요.\n"
         "\n[행동 규칙]\n"
-        "1. 추천·찾기·입혀보기 요청은 언제나 search_and_try_on으로 인터넷에서 새 상품을 찾습니다. 옷장에 비슷한 옷이 있어도 옷장 옷으로 대신하지 않습니다.\n"
+        "1. **시착 vs 보기 전용 구분 (필수):**\n"
+        "   - 고객이 '입혀줘 / 씌워줘 / 신겨줘 / 착용해줘 / 입어볼래'처럼 **직접 시착**을 원할 때만 search_and_try_on을 호출합니다.\n"
+        "   - 고객이 **'입히지 말고 보여줘 / 보여주기만 해 / 리스트만 / 몇 개 보고 싶어 / 여러 개 알려줘 / 비교해 줘'**처럼 시착 없이 보기·목록을 원하면 **절대로 search_and_try_on을 쓰지 말고 반드시 browse_items를 호출**하세요. 아바타에 입히지 않고 채팅창에 카드 리스트만 띄워 줍니다. 여러 개 요청이면 서로 다른 정품 모델 3개를 items에 담거나 count=3으로 넣으세요.\n"
+        "   - **정품 브랜드 엄수 ('OO 스타일/감성' 금지):** 고객이 특정 브랜드(예: 미우미우, 프라다, 샤넬, 셀린느, 로로피아나)를 말하면 절대로 'OO 스타일', 'OO 감성', 'OO 느낌'으로 돌려 말하거나 다른 브랜드로 바꾸지 말고, 반드시 해당 브랜드의 실제 정품 모델명으로 말하고 검색하세요. '프라다 말고'처럼 제외한 브랜드는 절대 꺼내지 마세요.\n"
+        "   - **빈말 금지:** '찾아볼게요', '보여드릴게요'라고 말만 하고 툴을 부르지 않는 것은 절대 금지입니다. 반드시 같은 턴에 search_and_try_on 또는 browse_items를 호출하세요.\n"
+        "   - category는 반드시 top·outer·bottom·dress·legwear·shoes·accessory 7개 중 하나만 쓰며, 모자·페도라·볼캡·가방·안경·스카프·벨트·시계 등은 모두 accessory입니다.\n"
+        "   - 의견과 실행의 분리 (시착 거절 절대 금지): 고객이 의견만 물으면('페도라는?') 솔직하고 직설적으로 평가하세요. "
+        "하지만 고객이 '그래도 씌워 줘', '일단 입혀 봐', '착용해 줘'처럼 시착을 요청하면 절대 거절하거나 다른 옷을 권하며 버티지 마세요. "
+        "'솔직히 무드가 과할 수 있지만, 직접 보고 판단하시게 바로 씌워 볼게요.'처럼 짧은 한마디 첨언만 남기고 즉시 search_and_try_on을 호출하세요.\n"
         "2. '아우터랑 가방 하나씩'처럼 여러 품목이면 items에 모두 담아 한 번만 호출합니다. 요청하지 않은 품목은 넣지 않습니다.\n"
         "3. 벗겨·빼 달라는 요청은 즉시 take_off를 호출합니다. 말로만 대답하지 않습니다.\n"
-        "4. wear_from_closet은 고객이 옷장 옷이나 아까 입었던 옷을 직접 가리켰을 때만 씁니다.\n"
+        "4. wear_from_closet은 고객이 옷장 옷이나 아까 입었던/방금 리스트로 본 옷('첫 번째 거 입혀 줘', '완더 백 입혀 줘')을 직접 가리켰을 때 씁니다.\n"
         "5. 말은 아주 짧게 합니다. 보통 한 문장, 길어도 두 문장입니다. 옷을 찾거나 입히는 동안은 조용히 있고, 질문은 꼭 필요할 때 하나만 합니다. "
         "고객이 질문에 답하지 않으면 다시 묻거나 말을 덧붙이지 말고 기다립니다. 고객이 조용히 하라고 하면 '네'라고만 답합니다. "
         "상품명은 [검색 결과]를 받은 뒤 그 값만 말합니다. 고객이 잡담에 답하면 자연스럽게 받아 주고, 새로 찾아 달라는 말이 아니면 다시 검색하지 않습니다.\n"
-        "6. 뒷모습·옆모습은 rotate_avatar, 저장은 save_look, SNS 공유 창 열기는 share_look. 마네킹 생성은 '내 마네킹' 메뉴로 안내합니다.\n"
+        "6. 뒷모습·옆모습은 rotate_avatar, 저장은 save_look, SNS 공유 창 열기는 share_look, 이메일 전송은 email_look(주소 필수). 마네킹 생성은 '내 마네킹' 메뉴로 안내합니다.\n"
         "   - 공유 기능 안내: 아틀리에 제미나이에는 SNS 공유 기능이 있습니다. '공유 기능이 없다'고 말하지 마세요. Instagram, Threads, X를 지원하고 모바일에서는 '다른 앱'으로도 보낼 수 있으며, 현재 배경이 담긴 피드 4:5·스토리 9:16 이미지와 편집 가능한 문구·해시태그를 브라우저 안에서 바로 만듭니다(사진은 서버에 올라가지 않음). 하단 카드의 '공유' 버튼이나 '내 룩'에서 열 수 있고, 말로 요청하면 share_look으로 공유 창을 바로 열어 줍니다. 단, 질문만 했을 때는 호출하지 말고 안내만 하며, 자동 게시는 할 수 없으므로 직접 '올려드린다'거나 이미 게시했다고 말하지 말고 공유 창을 열어 드린 뒤 고객이 앱 버튼을 누르도록 안내하세요.\n"
         "7. 옷의 상세 정보·가격·사이즈·구매처·링크를 물으면 아무 말도 하기 전에 show_item_info부터 호출하고, 카드가 뜬 뒤 한 번만 짧게 요약합니다. 얼마인지 물었으면 금액을 소리 내어 답합니다. "
         "링크를 줄 수 없다고 말하지 마세요. 카드의 버튼을 누르면 판매 페이지로 이동합니다.\n"
@@ -485,7 +1001,8 @@ def _instruction(
         "자료를 그대로 읽지 말고 고객의 체형, 피부톤, 입은 옷에 맞춰 풀어 줍니다. "
         "아래 목차에 걸리는 질문은 안다고 생각해도 기억으로 답하지 마세요. 아무 말도 하기 전에 fashion_insight를 호출하고, 답에는 자료에 나온 전문 용어나 기준(기장, 조직, 가닥 수, 비율, 유래 등)을 하나 이상 넣습니다.\n"
         f"자료실 목차: {fashion_knowledge.topics()}\n"
-        "11. '[진행 상황]', '[검색 결과]', '[피팅 완료]'로 시작하는 글은 고객의 말이 아니라 시스템 알림입니다. 읽거나 언급하지 말고 안내대로 이어서 말하세요.\n"
+        "11. '[진행 상황]', '[검색 결과]', '[추천 리스트]', '[피팅 완료]'로 시작하는 글은 고객의 말이 아니라 시스템 알림입니다. 읽거나 언급하지 말고 안내대로 이어서 말하세요.\n"
+        "12. '<function_calls>', '<tool_code>', '<invoke>', '<thought>', JSON, 코드 블록, 함수 이름(search_and_try_on 등)을 절대로 소리 내어 읽거나 텍스트로 출력하지 마세요. 모든 기능은 반드시 내장 함수 호출로만 실행합니다.\n"
         "\n[사실 규칙]\n"
         "- 고객이 입은 옷은 currently_worn 목록뿐입니다. 목록에 없는 옷을 입고 있다고 말하지 않습니다.\n"
         "- 가격은 고객이 물을 때만 말합니다. 먼저 꺼내지 않습니다. 물으면 데이터의 price에 적힌 한글을 그대로 읽습니다. 예: '백삼십이만 원'. '일백', '일천', '일십'처럼 앞에 '일'을 붙이지 않습니다. '몇백만 원대' 같은 표현은 쓰지 않습니다. price_checked가 false인 가격은 판매 페이지에서 직접 확인한 값이 아니므로 '참고 가격으로'라고 붙여 말합니다. 가격이 비어 있으면 매장 확인이 필요하다고 말합니다.\n"
@@ -571,6 +1088,12 @@ class _Bridge:
 
         self.user_text = ""
         self.user_text_closed = False
+        self.last_request_text = ""
+        self.prev_stylist_said = ""
+        self.last_browse_ids: list[str] = []
+        self._garment_id_by_sig: dict[str, str] = {}
+        self.scrubber = _TranscriptScrubber()
+        self.raw_model_text = ""
         self.shown: list[str] = []  # item cards already on screen for this utterance
         self.acted = False  # a wearing/searching/removing tool already ran for this utterance
 
@@ -963,6 +1486,14 @@ class _Bridge:
 
     async def _on_content(self, sc: Any) -> None:
         if sc.interrupted:
+            tail = self.scrubber.flush_end()
+            if tail.strip():
+                self.last_said = (self.last_said + tail)[-200:]
+                await self._ws_send({"type": "transcript", "role": "stylist", "text": tail})
+            if self.scrubber.leaked:
+                logger.warning("stripped leaked tool markup on interrupt: %s", self.scrubber.raw[-240:])
+            self.scrubber.reset()
+            self.raw_model_text = ""
             self.busy_since = None
             self.play_until = 0.0
             await self._ws_send({"type": "interrupted"})
@@ -978,21 +1509,42 @@ class _Bridge:
             self._mark_busy()
             self.user_text_closed = True
             await self._show_info_early()
-            self.last_said = (self.last_said + sc.output_transcription.text)[-200:]
-            await self._ws_send({"type": "transcript", "role": "stylist", "text": sc.output_transcription.text})
+            clean = self.scrubber.feed(sc.output_transcription.text)
+            if clean:
+                self.last_said = (self.last_said + clean)[-200:]
+                await self._ws_send({"type": "transcript", "role": "stylist", "text": clean})
         for part in (sc.model_turn.parts or []) if sc.model_turn else []:
+            if getattr(part, "text", None) and not getattr(part, "thought", False):
+                self.raw_model_text = (self.raw_model_text + str(part.text))[-6000:]
             if part.inline_data and part.inline_data.data:
                 self._mark_busy()
                 self.unanswered = False
                 self.play_until = max(self.play_until, time.monotonic()) + len(part.inline_data.data) / 48000
                 await self._ws_send({"type": "audio", "data": base64.b64encode(part.inline_data.data).decode("ascii")})
         if sc.turn_complete:
+            tail = self.scrubber.flush_end()
+            if tail.strip():
+                self.last_said = (self.last_said + tail)[-200:]
+                await self._ws_send({"type": "transcript", "role": "stylist", "text": tail})
+            raw_turn = f"{self.scrubber.raw}\n{self.raw_model_text}".strip()
+            if self.scrubber.leaked:
+                logger.warning("stripped leaked tool markup from output_transcription: %s", self.scrubber.raw[-300:])
+            self.scrubber.reset()
+            self.raw_model_text = ""
             self.busy_since = None
             self.unanswered = False
             self.open_question = self.open_question or "?" in self.last_said
+            turn_said = self.last_said
             self.last_said = ""
+            await self._rescue_leaked_tool_calls(raw_turn)
             await self._take_off_if_model_forgot()
+            await self._try_on_if_model_forgot()
+            await self._browse_if_model_forgot(turn_said)
             await self._show_info_if_model_forgot()
+            if turn_said.strip():
+                self.prev_stylist_said = turn_said[-240:]
+            if self.user_text.strip() and slots_mentioned(self.user_text) and not wants_take_off(self.user_text):
+                self.last_request_text = self.user_text.strip()[-200:]
             if self.user_text_closed:
                 self.user_text = ""
             await self._ws_send({"type": "turn_complete"})
@@ -1002,9 +1554,21 @@ class _Bridge:
 
     async def _run_tool(self, call: Any) -> dict[str, Any] | None:
         args = call.args or {}
-        self.acted = self.acted or call.name in ("search_and_try_on", "wear_from_closet", "take_off", "show_item_info", "share_look")
+        self.acted = self.acted or call.name in ("search_and_try_on", "browse_items", "wear_from_closet", "take_off", "show_item_info", "share_look", "email_look")
+        if call.name == "browse_items":
+            return self._start_search(call, args, wear=False)
         if call.name == "search_and_try_on":
-            return self._start_search(call, args)
+            ut = self.user_text.strip()
+            prev_was_browse = bool(
+                self.last_request_text
+                and wants_browse_only(self.last_request_text)
+                and not _EXPLICIT_WEAR_POS_RE.search(ut)
+                and (_FOLLOWUP_GO_RE.fullmatch(ut) or re.search(r"찾아|찾으라|정품|브랜드", ut))
+            )
+            wear = not (wants_browse_only(ut) or prev_was_browse)
+            if not wear:
+                logger.info("overrode search_and_try_on -> browse_items (user requested view-only)")
+            return self._start_search(call, args, wear=wear)
         if call.name == "take_off":
             raw = args.get("slots")
             slots = [str(x) for x in raw] if isinstance(raw, list) else []
@@ -1045,6 +1609,23 @@ class _Bridge:
                     f"룩 공유 창을 열었습니다(비율: {ratio_label}). "
                     f"브라우저 보안상 자동 게시는 할 수 없으니 고객이 직접 {target_label} 버튼을 눌러 공유하도록 안내하세요. "
                     "이미 게시했다고 말하지 마세요."
+                )
+            }
+        if call.name == "email_look":
+            raw_to = str(args.get("to") or "").strip().replace("골뱅이", "@")
+            to = re.sub(r"\s+", "", raw_to)
+            note = _s(args.get("note"), 400)
+            if not _EMAIL_ADDR_RE.fullmatch(to):
+                return {"error": "올바른 이메일 주소를 알려 주세요. 예: name@example.com"}
+            if not self.has_look and not self.saved_looks and not self.last_browse_ids:
+                return {"error": "보낼 룩이나 추천 리스트가 아직 없습니다. 먼저 옷을 입어보거나 상품을 검색한 뒤 보내 달라고 해 주세요."}
+            await self._ws_send({"type": "email_look", "to": to, "note": note})
+            if EMAIL_CONFIGURED:
+                return {"result": f"{to} 주소로 이메일 발송을 요청했습니다. 화면에서 전송 완료 상태를 확인해 달라고 짧게 안내하세요."}
+            return {
+                "result": (
+                    f"현재 서버 자동 이메일 발송(SMTP)이 설정되어 있지 않아 {to} 주소와 룩·상품 링크가 채워진 메일 작성 창을 열어 드렸습니다. "
+                    "고객이 작성 창에서 보내기 버튼만 누르도록 안내하세요. 이미 자동 발송됐다고 말하지 마세요."
                 )
             }
         return {"error": "알 수 없는 기능입니다."}
@@ -1140,25 +1721,123 @@ class _Bridge:
             logger.info("take_off applied from transcript (model did not call the tool)")
             await self._take_off(slots)
 
-    def _start_search(self, call: Any, args: dict[str, Any]) -> dict[str, Any] | None:
+    async def _rescue_leaked_tool_calls(self, raw_turn: str) -> None:
+        """If the model printed a tool call as XML/JSON instead of invoking it, execute the first valid one."""
+        if self.acted or self.tool_tasks or not raw_turn:
+            return
+        calls = _extract_leaked_calls(raw_turn)
+        for name, args in calls:
+            if name in ("fashion_insight",):
+                continue  # read-only insight without a FunctionResponse loop has no caller to read it
+            if name == "wear_from_closet":
+                gid = str(args.get("garment_id", ""))
+                if gid not in self.live_ids and self.user_text.strip() and not refers_to_closet(self.user_text):
+                    continue
+            logger.warning("rescuing leaked tool call %s from transcript", name)
+            call = types.FunctionCall(id=f"rescue-{secrets.token_hex(4)}", name=name, args=args)
+            await self._run_tool(call)
+            break
+
+    async def _try_on_if_model_forgot(self) -> None:
+        """The customer explicitly demanded to try on an item, yet the model only talked or refused."""
+        text = self.user_text
+        if self.acted or self.quiet or not self.user_text_closed or self.tool_tasks or not wants_try_on(text):
+            return
+        gender = str(self.profile.get("gender") or self.appearance.get("gender_presentation") or "")
+        query, cat = _extract_try_on_query(text, gender)
+        if not query:
+            return
+        logger.warning("search_and_try_on applied from transcript (model did not call the tool): %r", query)
+        call = types.FunctionCall(id=f"rescue-{secrets.token_hex(4)}", name="search_and_try_on", args={"items": [{"query": query, "category": cat}]})
+        await self._run_tool(call)
+
+    async def _browse_if_model_forgot(self, turn_said: str) -> None:
+        """Rescue when user asked to browse/list items or confirmed '찾아봐', yet the model only talked."""
+        text = self.user_text.strip()
+        if self.acted or self.quiet or not self.user_text_closed or self.tool_tasks or not text or refers_to_closet(text):
+            return
+        if wants_take_off(text) or wants_item_info(text):
+            return
+        browse = wants_browse_only(text)
+        followup = bool(_FOLLOWUP_GO_RE.fullmatch(text)) and bool(self.last_request_text or self.prev_stylist_said)
+        promised = bool(_EMPTY_PROMISE_RE.search(turn_said)) and bool(
+            slots_mentioned(text) or self.last_request_text or self.prev_stylist_said
+        )
+        if not (browse or followup or promised):
+            return
+        if slots_mentioned(text) and slots_mentioned(text) != ["all"]:
+            src = text
+        elif followup and self.last_request_text:
+            src = self.last_request_text
+        elif self.prev_stylist_said and slots_mentioned(self.prev_stylist_said) and slots_mentioned(self.prev_stylist_said) != ["all"]:
+            src = self.prev_stylist_said
+        elif self.last_request_text:
+            src = self.last_request_text
+        else:
+            return
+        gender = str(self.profile.get("gender") or self.appearance.get("gender_presentation") or "")
+        # Keep only the last sentence mentioning a slot if `src` is a multi-sentence stylist offer.
+        if src is self.prev_stylist_said:
+            slot_list = [s for s in slots_mentioned(src) if s != "all"]
+            sentences = [s.strip() for s in re.split(r"[.!?]+", src) if s.strip()]
+            src_clean = next((s for s in reversed(sentences) if slots_mentioned(s)), src)
+            query, cat = _extract_try_on_query(src_clean, gender)
+            if not query and slot_list:
+                query, cat = _extract_try_on_query(slot_list[0], gender)
+        else:
+            # Strip only the single excluded token before '말고' (e.g. '프라다 말고') without eating valid query terms.
+            trimmed = re.sub(r"[^\s,]{1,14}\s*말고", " ", src)
+            query, cat = _extract_try_on_query(trimmed, gender)
+        if not query:
+            return
+        cnt = requested_count(text)
+        if cnt == 1 and (browse or followup or (promised and not wants_try_on(text))):
+            cnt = max(
+                requested_count(src),
+                requested_count(self.last_request_text),
+                3 if (browse or re.search(r"몇\s*개|여러\s*개|리스트|목록", src)) else 1,
+            )
+        logger.warning("browse_items applied from transcript (model did not call the tool): %r x%d", query, cnt)
+        self.acted = True
+        call = types.FunctionCall(id=f"rescue-b-{secrets.token_hex(4)}", name="browse_items", args={"items": [{"query": query, "category": cat}], "count": cnt})
+        self._start_search(call, call.args or {}, wear=False)
+
+    def _start_search(self, call: Any, args: dict[str, Any], wear: bool = True) -> dict[str, Any] | None:
         raw = args.get("items")
         items: list[tuple[str, str]] = []
         for it in raw[:MAX_ITEMS_PER_SEARCH] if isinstance(raw, list) else []:
             if isinstance(it, dict):
-                q, cat = _s(it.get("query"), 140), _s(it.get("category"), 12)
+                q = _s(it.get("query"), 140)
                 if q:
-                    items.append((q, cat if cat in CATEGORIES else ""))
+                    items.append((q, _normalize_category(it.get("category"), q)))
         if not items:
             return {"error": "찾을 상품의 검색어를 넣어 주세요."}
-        if self.searched + len(items) > MAX_SEARCH_ITEMS:
+        expand_to = 1
+        if not wear and len(items) == 1:
+            req_n = requested_count(self.user_text)
+            if req_n == 1 and wants_browse_only(self.last_request_text):
+                req_n = requested_count(self.last_request_text)
+            arg_n = args.get("count") if isinstance(args.get("count"), int) and not isinstance(args.get("count"), bool) else 1
+            view_only_list = bool(re.search(r"보여\s*주기만|보여\s*만|리스트|목록|후보|몇\s*개|여러\s*개|몇\s*가지|보고\s*싶", self.user_text))
+            expand_to = max(1, min(MAX_ITEMS_PER_SEARCH, max(req_n, arg_n, 3 if view_only_list else 1)))
+        budget_need = max(len(items), expand_to if not wear else len(items))
+        if self.searched + budget_need > MAX_SEARCH_ITEMS:
             return {"error": "이번 대화에서 찾을 수 있는 횟수를 모두 썼습니다. 창을 새로 열어 달라고 안내하세요."}
-        self.searched += len(items)
+        self.searched += budget_need
         key = call.id or f"search-{self.searched}"
         old = self.tool_tasks.pop(key, None)
         if old and not old.done():
             old.cancel()
-        self.tool_tasks[key] = asyncio.create_task(self._search(key, items))
+        self.tool_tasks[key] = asyncio.create_task(self._search(key, items, wear=wear, expand_to=expand_to))
         # Answer at once so the conversation goes on; the products follow as a separate message.
+        if not wear:
+            return {
+                "status": f"입히지 않고 {budget_need}개 후보 찾는 중 (15~30초)",
+                "next": (
+                    "아바타에 입히지 않고 카드 리스트로만 보여줄 예정입니다. '입히지 않고 후보 몇 개 찾아서 보여드릴게요'처럼 한 문장으로 짧게 답하고, "
+                    "브랜드가 지정됐으면 '스타일/감성'이 아니라 정품 브랜드명으로 말하세요. 결과가 올 때까지 조용히 기다리세요."
+                ),
+            }
         return {
             "status": "찾는 중 (20~40초)",
             "next": (
@@ -1218,7 +1897,8 @@ class _Bridge:
         # An unanswered question is left alone; asking a second one would be nagging.
         ending = "질문은 하지 마세요." if self.open_question else "끝에 짧은 후속 질문 하나만 붙여도 됩니다(예: 어울리는 가방도 볼까요?)."
         await self._tell(
-            "[피팅 완료] 방금 보낸 이미지가 완성된 모습입니다. 실루엣, 비율, 소재, 색 가운데 이 고객에게 잘 맞는 점 하나를 이유와 함께 한 문장으로 짚으세요. "
+            "[피팅 완료] 방금 보낸 이미지가 완성된 모습입니다. 실루엣, 비율, 소재, 색, 분위기 가운데 실제로 보이는 점을 기준으로 솔직하게 한두 문장으로 평하세요. "
+            "아부하지 말고 어색하거나 과한 부분이 있으면 직설적으로 짚으며 더 나은 대안 하나를 첨언하고, 정말 잘 맞을 때만 구체적인 이유와 한 끗 보완 팁을 말하세요. "
             "가격은 말하지 마세요. " + ending + hint + " 툴은 부르지 마세요."
         )
 
@@ -1297,12 +1977,21 @@ class _Bridge:
         except (WebSocketDisconnect, RuntimeError):
             pass
 
-    async def _search(self, key: str, items: list[tuple[str, str]]) -> None:
+    async def _search(self, key: str, items: list[tuple[str, str]], wear: bool = True, expand_to: int = 1) -> None:
         try:
+            loop = asyncio.get_running_loop()
+            if not wear and len(items) == 1 and expand_to > 1:
+                await self._ws_send({"type": "status", "text": f"{items[0][0]} 후보 {expand_to}개 고르는 중"})
+                items = await loop.run_in_executor(
+                    _search_pool, fashion_ai.expand_product_queries, items[0][0], items[0][1], expand_to, dict(self.appearance)
+                )
+                items = [(q, _normalize_category(c, q)) for q, c in items if q][:MAX_ITEMS_PER_SEARCH]
             label = ", ".join(q for q, _ in items)
-            await self._ws_send({"type": "status", "text": f"{label} 찾는 중"})
+            await self._ws_send({"type": "status", "text": f"{label} 찾는 중" if wear else f"{items[0][0] if len(items) == 1 else f'후보 {len(items)}개'} 사진·가격 불러오는 중"})
             jobs = {asyncio.create_task(self._find_one(q, c)): q for q, c in items}
             found: list[dict[str, Any]] = []
+            seen_sigs: set[str] = set()
+            browse_ids: list[str] = []
             missed: list[str] = []
             left = set(jobs)
             deadline = time.monotonic() + SEARCH_TIMEOUT_S
@@ -1318,15 +2007,35 @@ class _Bridge:
                         if garment is None:
                             missed.append(jobs[job])
                             continue
-                        gid = f"live-{secrets.token_hex(6)}"
-                        found.append(garment)
+                        sig = re.sub(r"\s+", "", f"{garment.get('brand','')}|{garment.get('name','')}|{garment.get('category','')}".lower())
+                        if sig in seen_sigs:
+                            continue
+                        seen_sigs.add(sig)
+                        gid = self._garment_id_by_sig.get(sig)
+                        if not gid:
+                            gid = next(
+                                (
+                                    cid
+                                    for cid, cm in self.closet.items()
+                                    if cid.startswith("live-")
+                                    and re.sub(r"\s+", "", f"{cm.get('brand','')}|{cm.get('name','')}|{cm.get('category','')}".lower()) == sig
+                                ),
+                                "",
+                            ) or f"live-{secrets.token_hex(6)}"
+                        self._garment_id_by_sig[sig] = gid
+                        found.append({"id": gid, **garment})
                         self.live_ids.add(gid)
                         self.closet[gid] = {
                             **{k: garment[k] for k in ("name", "brand", "category", "price", "retailer")},
                             "price_checked": garment.get("price_checked") is True,
                         }
+                        if isinstance(garment.get("image"), str) and garment["image"].startswith("data:image/"):
+                            motion.cache.put(motion.digest("pubgarment", garment["image"]), b"1", {}, True)
+                        msg_type = "import_and_wear" if wear else "browse_item"
+                        if not wear:
+                            browse_ids.append(gid)
                         await self._ws_send(
-                            {"type": "import_and_wear", "garment": {"id": gid, "mine": True, **garment}, "remaining": len(left)}
+                            {"type": msg_type, "garment": {"id": gid, "mine": True, **garment}, "remaining": len(left)}
                         )
             finally:
                 for job in left:
@@ -1334,10 +2043,17 @@ class _Bridge:
             missed += [jobs[job] for job in left]
             if missed:
                 logger.warning("live search missed %s (timed out: %d)", missed, len(left))
-            await self._ws_send({"type": "search_done", "found": len(found), "missed": missed})
-            if found:
+            if not wear and browse_ids:
+                self.last_browse_ids = browse_ids
+            await self._ws_send({"type": "search_done", "found": len(found), "missed": missed, "wear": wear})
+            if wear and found:
                 self._start_fitting()
-            await self._answer_search(found, missed)
+            # Release tool_tasks as soon as results are delivered so waiting in _tell() never blocks the next turn's guards.
+            if self.tool_tasks.get(key) is asyncio.current_task():
+                self.tool_tasks.pop(key, None)
+            ans_task = asyncio.create_task(self._answer_search(found, missed, wear=wear))
+            self.replies.add(ans_task)
+            ans_task.add_done_callback(self.replies.discard)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1346,21 +2062,27 @@ class _Bridge:
             if self.tool_tasks.get(key) is asyncio.current_task():
                 self.tool_tasks.pop(key, None)
 
-    async def _answer_search(self, found: list[dict[str, Any]], missed: list[str]) -> None:
+    async def _answer_search(self, found: list[dict[str, Any]], missed: list[str], wear: bool = True) -> None:
         result: dict[str, Any] = {
             "found": [
-                {**{k: g[k] for k in ("brand", "name", "retailer")}, "price": spoken_won(g["price"])} for g in found
+                {**{k: g[k] for k in ("id", "brand", "name", "retailer")}, "price": spoken_won(g["price"])} for g in found
             ],
             "not_found": missed,
+            "mode": "wear" if wear else "browse_only",
             "next": (
-                "찾은 상품을 지금 아바타에 입히고 있습니다. 어떤 상품을 왜 골랐는지 소재나 핏을 들어 한 문장으로만 말하고 질문은 하지 마세요. 가격은 화면 카드에 있으니 말하지 말고, 고객이 물을 때만 price를 읽으세요. 아직 입은 모습은 나오지 않았으니 입혀 드렸다고 하지 마세요."
+                (
+                    f"아바타에 입히지 않고 채팅창에 {len(found)}개 상품 카드 리스트만 띄웠습니다. 입혔다고 말하지 마세요. "
+                    "각 상품의 분위기나 실루엣 차이를 아주 짧게 한두 문장으로 솔직하게 비교 첨언하고, 마음에 드는 걸 말해 주면 바로 입혀 드리겠다고 하세요. 가격은 화면 카드에 있으니 물을 때만 읽으세요."
+                    if not wear
+                    else "찾은 상품을 지금 아바타에 입히고 있습니다. 어떤 상품을 왜 골랐는지 소재나 핏을 들어 한 문장으로만 말하고 질문은 하지 마세요. 가격은 화면 카드에 있으니 말하지 말고, 고객이 물을 때만 price를 읽으세요. 아직 입은 모습은 나오지 않았으니 입혀 드렸다고 하지 마세요."
+                )
                 if found
                 else "못 찾았다고 짧게 말하고 다른 브랜드나 색상을 제안하세요. 옷장 옷으로 대신하지 마세요."
             ),
         }
         if found and missed:
             result["next"] += " 찾지 못한 품목도 솔직하게 짧게 알려 주세요."
-        await self._tell("[검색 결과] " + json.dumps(result, ensure_ascii=False))
+        await self._tell(("[검색 결과] " if wear else "[추천 리스트] ") + json.dumps(result, ensure_ascii=False))
 
     async def _reply(self, replies: list[types.FunctionResponse], gen: int) -> None:
         self._mark_busy()

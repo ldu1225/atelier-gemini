@@ -337,12 +337,12 @@
     }
   }
 
-  /* ---------- browser-local IndexedDB cache for private/custom-photo clips ---------- */
+  /* ---------- browser-local IndexedDB cache for all verified motion clips ---------- */
 
   const IDB_NAME = "atelier-clips";
   const IDB_STORE = "clips";
-  const IDB_MAX_BYTES = 140 * 1024 * 1024;
-  const IDB_MAX_ITEMS = 60;
+  const IDB_MAX_BYTES = 320 * 1024 * 1024;
+  const IDB_MAX_ITEMS = 180;
 
   const clipDb = new Promise((resolve) => {
     try {
@@ -414,8 +414,16 @@
     if (!d) return;
     await new Promise((resolve) => {
       try {
-        const r = d.transaction(IDB_STORE, "readwrite").objectStore(IDB_STORE).clear();
-        r.onsuccess = r.onerror = () => resolve();
+        const tx = d.transaction(IDB_STORE, "readwrite");
+        const st = tx.objectStore(IDB_STORE);
+        const all = st.getAllKeys();
+        all.onsuccess = () => {
+          for (const id of all.result || []) {
+            const s = String(id);
+            if (s.includes("me-") || s.includes("live-") || s.includes("imp-")) st.delete(id);
+          }
+        };
+        tx.oncomplete = tx.onerror = () => resolve();
       } catch {
         resolve();
       }
@@ -426,7 +434,7 @@
 
   const DWELL_MS = 700;
   const POSE_DELAY_MS = 800;
-  const KEEP = 40;
+  const KEEP = 100;
   const clips = new Map(); // key -> { idle, turn, walk, glance, side }
   const jobs = new Map(); // key:kind -> promise
 
@@ -443,14 +451,14 @@
     return { url: URL.createObjectURL(blob), blob, meta };
   }
 
-  function keep(key, kind, clip, isPrivate) {
+  function keep(key, kind, clip, persist = true) {
     const set = clips.get(key) || {};
     if (set[kind] && set[kind].url !== clip.url) URL.revokeObjectURL(set[kind].url);
     const stored = { url: clip.url, meta: clip.meta };
     set[kind] = stored;
     clips.delete(key);
     clips.set(key, set);
-    if (isPrivate && clip.blob) idbPut(`${key}:${kind}`, clip.blob, clip.meta);
+    if (persist && clip.blob) idbPut(`${key}:${kind}`, clip.blob, clip.meta);
     if (clips.size > KEEP) {
       const [oldest, gone] = clips.entries().next().value;
       clips.delete(oldest);
@@ -471,7 +479,7 @@
       let job = jobs.get(id);
       if (!job) {
         job = request({ ...body, kind }).then((clip) => {
-          if (clip && clip.meta.dressed !== false) return keep(key, kind, clip, isPrivate);
+          if (clip && clip.meta.dressed !== false) return keep(key, kind, clip, true);
           if (clip) URL.revokeObjectURL(clip.url);
           return clip;
         });
@@ -485,7 +493,7 @@
         const retry = await request({ ...body, kind, again: true }).catch(() => null);
         if (retry) {
           if (retry.meta.dressed !== false) {
-            const saved = keep(key, kind, retry, isPrivate);
+            const saved = keep(key, kind, retry, true);
             if (wanted()) onClip(kind, saved);
             return saved;
           }
@@ -503,30 +511,41 @@
     const kinds = body.full_body === false ? ["idle", "side"] : ALL_KINDS;
     const have = clips.get(key) || {};
     const missing = [];
+    const joining = [];
+    let joiningCore = false;
     await Promise.all(
       kinds.map(async (kind) => {
         if (have[kind]) {
           if (wanted()) onClip(kind, have[kind]);
           return;
         }
-        if (isPrivate) {
-          const local = await idbGet(`${key}:${kind}`);
-          if (local) {
-            const saved = keep(key, kind, local, false);
-            if (wanted()) onClip(kind, saved);
-            return;
-          }
+        const local = await idbGet(`${key}:${kind}`);
+        if (local) {
+          const saved = keep(key, kind, local, false);
+          if (wanted()) onClip(kind, saved);
+          return;
+        }
+        if (jobs.has(`${key}:${kind}`)) {
+          if (CORE_KINDS.includes(kind)) joiningCore = true;
+          joining.push(filmOne(key, body, kind, isPrivate, wanted, onClip, onPending));
+          return;
         }
         const hit = await request({ ...body, kind, cached_only: true }).catch(() => null);
         if (!hit) {
           missing.push(kind);
           return;
         }
-        const saved = keep(key, kind, hit, isPrivate);
+        const saved = keep(key, kind, hit, true);
         if (wanted()) onClip(kind, saved);
       })
     );
-    if (!missing.length || !wanted()) return;
+    if (joiningCore && onFilming && wanted() && !((clips.get(key) || {}).idle || (clips.get(key) || {}).turn)) {
+      onFilming();
+    }
+    if ((!missing.length || !wanted())) {
+      if (joining.length) await Promise.all(joining);
+      return;
+    }
 
     const missCore = missing.filter((k) => CORE_KINDS.includes(k));
     const missPose = missing.filter((k) => POSE_KINDS.includes(k));
@@ -542,6 +561,7 @@
       if (!wanted(true)) return;
       await Promise.all(missPose.map((k) => filmOne(key, body, k, isPrivate, wanted, onClip, onPending)));
     }
+    if (joining.length) await Promise.all(joining);
   }
 
   async function requestPose(key, { fresh: _f, isPrivate, ...body }, kind, wanted, onClip, onPending) {

@@ -11,16 +11,19 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import html
 import io
 import json
 import logging
 import re
+import smtplib
 import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict, defaultdict, deque
 from contextlib import asynccontextmanager
+from email.message import EmailMessage
 from typing import Annotated, Any, Callable
 from urllib.parse import urlsplit
 
@@ -36,6 +39,8 @@ from backend.config import (
     BASE_DIR,
     BODY_SLOTS,
     CATEGORIES,
+    EMAIL_ALLOWED_RECIPIENTS,
+    EMAIL_CONFIGURED,
     EXTENSION_ID,
     FRONTEND_DIR,
     GARMENTS_BY_ID,
@@ -49,6 +54,11 @@ from backend.config import (
     MODELS_CATALOG,
     PRESET_LOOKS,
     PUBLIC_APP_URL,
+    SMTP_FROM,
+    SMTP_HOST,
+    SMTP_PASS,
+    SMTP_PORT,
+    SMTP_USER,
     TEXT_FAST_MODEL,
     TEXT_PRIMARY_MODEL,
 )
@@ -317,6 +327,8 @@ def health() -> dict[str, Any]:
             "live_session_resumption": True,
             "social_share_sheet": True,
             "live_share_look": True,
+            "browse_items_list": True,
+            "email_configured": EMAIL_CONFIGURED,
         },
     }
 
@@ -353,6 +365,7 @@ def catalog() -> dict[str, Any]:
         "extension_origin": f"chrome-extension://{_VALID_EXTENSION_ID}" if _VALID_EXTENSION_ID else "",
         "public_app_url": f"{_PUBLIC_ORIGIN}/" if _PUBLIC_ORIGIN else "",
         "has_mobile_qr": (ASSETS_DIR / "mobile_qr.png").is_file(),
+        "email_configured": EMAIL_CONFIGURED,
     }
 
 
@@ -548,7 +561,12 @@ def tryon(req: TryOnRequest) -> dict[str, Any]:
 
     if not items:
         raise HTTPException(400, "표시할 옷을 하나 이상 선택해 주세요.")
-    public = not req.person and not face_raws and all(l.id in GARMENTS_BY_ID for l in req.layers if l.visible)
+    def _is_public_layer(l: Layer) -> bool:
+        if l.id in GARMENTS_BY_ID:
+            return True
+        return bool(l.image) and motion.cache.get(motion.digest("pubgarment", l.image)) is not None
+
+    public = not req.person and not face_raws and all(_is_public_layer(l) for l in req.layers if l.visible)
     key = motion.digest(
         "tryon", person_raw, *face_raws, req.allow_existing_outer,
         *[part for i in items for part in (i["raw"], i["category"], i["slot"], i["style"])],
@@ -805,6 +823,107 @@ def extension_zip() -> Response:
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="atelier-gemini-extension.zip"'},
     )
+
+
+_email_hits: dict[str, deque] = defaultdict(deque)
+_EMAIL_RE = re.compile(r"^[^@\s<>\"';,]+@[^@\s<>\"';,]+\.[^@\s<>\"';,]{2,}$")
+
+
+class EmailItem(BaseModel):
+    brand: str = Field(default="", max_length=60)
+    name: str = Field(default="", max_length=120)
+    price: str = Field(default="", max_length=40)
+    retailer: str = Field(default="", max_length=60)
+    size: str = Field(default="", max_length=40)
+    page: str = Field(default="", max_length=500)
+
+
+class EmailLookRequest(BaseModel):
+    to: str = Field(min_length=5, max_length=120)
+    subject: str = Field(default="", max_length=160)
+    caption: str = Field(default="", max_length=2000)
+    items: list[EmailItem] = Field(default_factory=list, max_length=16)
+    image_data_url: str = Field(default="", max_length=MAX_IMAGE_BYTES * 2)
+
+
+def _send_smtp_email(to: str, subject: str, text_body: str, html_body: str, jpg_bytes: bytes | None) -> None:
+    msg = EmailMessage()
+    msg["From"] = re.sub(r"[\r\n]+", "", SMTP_FROM)
+    msg["To"] = re.sub(r"[\r\n]+", "", to)
+    msg["Subject"] = re.sub(r"[\r\n]+", " ", subject).strip()[:160]
+    msg.set_content(text_body, subtype="plain", charset="utf-8")
+    msg.add_alternative(html_body, subtype="html", charset="utf-8")
+    if jpg_bytes:
+        msg.add_attachment(jpg_bytes, maintype="image", subtype="jpeg", filename="atelier-gemini-look.jpg")
+    if SMTP_PORT == 465:
+        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=15) as s:
+            if SMTP_USER and SMTP_PASS:
+                s.login(SMTP_USER, SMTP_PASS)
+            s.send_message(msg)
+    else:
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as s:
+            s.ehlo()
+            s.starttls()
+            s.ehlo()
+            if SMTP_USER and SMTP_PASS:
+                s.login(SMTP_USER, SMTP_PASS)
+            s.send_message(msg)
+
+
+@app.post("/api/share/email")
+def share_email(req: EmailLookRequest, request: Request) -> dict[str, Any]:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    ip = forwarded.split(",")[-1].strip() or (request.client.host if request.client else "local")
+    now = time.monotonic()
+    with _hits_lock:
+        if len(_email_hits) > 2000:
+            _email_hits.clear()
+        q = _email_hits[ip]
+        while q and now - q[0] > 600:
+            q.popleft()
+        if len(q) >= 8:
+            raise HTTPException(429, "이메일 발송 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.")
+        q.append(now)
+
+    to = req.to.strip()
+    if not _EMAIL_RE.fullmatch(to) or "\r" in to or "\n" in to:
+        raise HTTPException(400, "올바른 이메일 주소를 입력해 주세요.")
+    if not EMAIL_CONFIGURED:
+        return {"sent": False, "mode": "compose", "to": to, "message": "서버 자동 이메일 발송(SMTP)이 아직 설정되지 않아 메일 작성 창으로 연결합니다."}
+    if to.lower() not in EMAIL_ALLOWED_RECIPIENTS:
+        raise HTTPException(403, "허용된 수신자 목록에 없는 이메일 주소입니다.")
+
+    subject = (req.subject or "[Atelier Gemini] 오늘의 룩").strip()
+    lines = [req.caption.strip()] if req.caption.strip() else ["Atelier Gemini에서 정리한 추천 룩입니다."]
+    html_rows: list[str] = []
+    if req.items:
+        lines.append("")
+        lines.append("[아이템 목록]")
+        for it in req.items:
+            title = f"{it.brand} {it.name}".strip()
+            meta = " · ".join(x for x in (it.price, it.retailer, f"추천 {it.size}" if it.size else "") if x)
+            safe_url = it.page if it.page.startswith(("https://", "http://")) else ""
+            lines.append(f"- {title}" + (f" ({meta})" if meta else "") + (f"\n  {safe_url}" if safe_url else ""))
+            link_html = f' — <a href="{html.escape(safe_url, quote=True)}">구매처</a>' if safe_url else ""
+            html_rows.append(
+                f"<li><strong>{html.escape(title)}</strong>"
+                + (f" ({html.escape(meta)})" if meta else "")
+                + f"{link_html}</li>"
+            )
+    text_body = "\n".join(lines)
+    html_body = (
+        "<html><body style='font-family:sans-serif;color:#14171b;line-height:1.6'>"
+        f"<p>{html.escape(req.caption.strip() or 'Atelier Gemini에서 정리한 추천 룩입니다.').replace(chr(10), '<br>')}</p>"
+        + (f"<ul>{''.join(html_rows)}</ul>" if html_rows else "")
+        + "<p style='color:#57606a;font-size:12px'>Sent from Atelier Gemini</p></body></html>"
+    )
+    jpg_bytes = _decode(req.image_data_url) if req.image_data_url else None
+    try:
+        _send_smtp_email(to, subject, text_body, html_body, jpg_bytes)
+    except Exception as exc:
+        logger.warning("SMTP send failed: %s: %s", type(exc).__name__, str(exc)[:160])
+        raise HTTPException(502, "이메일 전송에 실패했습니다. SMTP 설정을 확인해 주세요.")
+    return {"sent": True, "mode": "smtp", "to": to}
 
 
 for name in ("assets", "css", "js", "fonts"):
