@@ -1,0 +1,40 @@
+{
+  "model_host": {
+    "kind": "greet",
+    "key": [
+      5,
+      177,
+      67
+    ],
+    "key_name": "green",
+    "box": [
+      0.26044,
+      0.08981,
+      0.7402,
+      0.94981
+    ],
+    "ratio": 0.5625,
+    "ok": true,
+    "dressed": true,
+    "path": []
+  },
+  "model_muse": {
+    "kind": "greet",
+    "key": [
+      4,
+      176,
+      68
+    ],
+    "key_name": "green",
+    "box": [
+      0.28233,
+      0.09034,
+      0.71878,
+      0.95034
+    ],
+    "ratio": 0.5625,
+    "ok": true,
+    "dressed": true,
+    "path": []
+  }
+}

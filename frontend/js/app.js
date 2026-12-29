@@ -761,8 +761,46 @@
   /* ---------- living avatar: the still hands over to filmed clips of the same outfit ---------- */
 
   const Motion = window.AtelierMotion;
+  const GREET_MODELS = new Set(["model_host", "model_muse"]);
+  const GREET_VER = "1";
   let motionOn = false;
   let live = null; // { view, player, rec }
+  let greetPendingFor = "";
+  let greetManifestPromise = null;
+  const greetClipPromises = new Map();
+  function loadGreetManifest() {
+    if (!greetManifestPromise) {
+      greetManifestPromise = fetch(`/assets/motion/greet.json?v=${GREET_VER}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+    }
+    return greetManifestPromise;
+  }
+  function loadGreetClip(mid) {
+    if (!GREET_MODELS.has(mid)) return Promise.resolve(null);
+    if (!greetClipPromises.has(mid)) {
+      const p = Promise.all([
+        loadGreetManifest(),
+        fetch(`/assets/motion/greet_${mid}.mp4?v=${GREET_VER}`)
+          .then((r) => (r.ok ? r.blob() : null))
+          .catch(() => null),
+      ])
+        .then(([manifest, blob]) => {
+          const meta = manifest && manifest[mid];
+          if (!meta || !blob) {
+            greetClipPromises.delete(mid);
+            return null;
+          }
+          return { url: URL.createObjectURL(blob), meta };
+        })
+        .catch(() => {
+          greetClipPromises.delete(mid);
+          return null;
+        });
+      greetClipPromises.set(mid, p);
+    }
+    return greetClipPromises.get(mid);
+  }
   const timings = (window.atelierTimings = []); // one record per outfit change, in seconds since the click
   const since = (rec) => Math.round(performance.now() - rec.t0) / 1000;
 
@@ -788,7 +826,7 @@
     for (const btn of bar.querySelectorAll("button[data-pose]")) {
       const k = btn.dataset.pose;
       btn.hidden = !full && k !== "idle" && k !== "side";
-      btn.setAttribute("aria-pressed", String(current === k));
+      btn.setAttribute("aria-pressed", String(current === k || (current === "greet" && k === "idle")));
       btn.classList.toggle("wait", !readySet.has(k));
       btn.classList.toggle("filming", pendingSet.has(k));
     }
@@ -801,9 +839,12 @@
     syncPoseBar("", new Set(), new Set());
   }
 
-  function startMotion(view, rec) {
+  async function startMotion(view, rec) {
     if (!motionOn || view !== frontView() || (live && live.view === view)) return;
     dropLive();
+    const isBase = view === state.person;
+    const wantGreet = Boolean(isBase && view.id && greetPendingFor === view.id && !state.comparing && !state.busy && !Motion.reduced.matches);
+    if (wantGreet) greetPendingFor = "";
     const entry = { view, rec, player: null, key: "", body: null };
     entry.player = new Motion.Player(
       (player) => {
@@ -818,12 +859,11 @@
         player.emitState();
       },
       (cur, readySet, pendingSet) => { if (live === entry) syncPoseBar(cur, readySet, pendingSet); },
-      view === state.person ? "idle" : "turn"
+      wantGreet ? "greet" : isBase ? "idle" : "turn"
     );
     if (!entry.player.usable) return;
     live = entry;
     $("holo-rig").append(entry.player.canvas);
-    const isBase = view === state.person;
     const worn = isBase ? [] : state.worn.filter((g) => g.visible !== false);
     const isPrivate = Boolean((!state.person.id) || worn.some((g) => g.mine));
     const body = {
@@ -850,6 +890,17 @@
     };
     entry.ensurePose = (kind) => Motion.requestPose(key, body, kind, wanted, onClip, onPending);
     const onFilming = () => { if (live === entry && !state.busy && !entry.player.ready) note("움직임 만드는 중"); };
+    if (wantGreet) {
+      const mid = view.id;
+      const greetDone = loadGreetClip(mid).then((clip) => {
+        if (clip && live === entry) entry.player.add("greet", clip);
+        for (const other of GREET_MODELS) if (other !== mid) loadGreetClip(other);
+        return Boolean(clip);
+      });
+      // Let the compact greeting blob win first-frame bandwidth before fetching the 5 larger pose clips.
+      await Promise.race([greetDone, new Promise((r) => setTimeout(r, 1800))]);
+      if (live !== entry) return;
+    }
     Motion.ensure(key, body, wanted, onClip, onPending, onFilming)
       .catch(() => {})
       .finally(() => {
@@ -2399,6 +2450,8 @@
     const isInit = opts.isInit === true;
     const isFresh = opts.fresh === true;
     const nextPerson = { ...p, key: p.id || p.key || `me-${Date.now()}` };
+    greetPendingFor = !opts.skipGreet && nextPerson.id && GREET_MODELS.has(nextPerson.id) ? nextPerson.id : "";
+    if (greetPendingFor) loadGreetClip(greetPendingFor);
     const switched = Boolean(prev && (prev.id || prev.key) !== (nextPerson.id || nextPerson.key));
     if (prev && !prev.id && nextPerson.id) {
       state.customProfile = snapshotIdentity(state.profile);
@@ -2607,7 +2660,7 @@
     if ($("looks-sheet").open) $("looks-sheet").close();
     if (!state.person || state.person.id !== model.id) {
       store("person", { id: model.id });
-      setPerson(model);
+      setPerson(model, { skipGreet: true });
     }
     dress(items, null);
   }
@@ -3312,41 +3365,6 @@
     );
   }
 
-  /* ---------- opening: both default leads walk into the sunlit atrium ---------- */
-
-  const INTRO_VER = "2";
-  function wireIntro() {
-    const box = $("intro");
-    const video = $("intro-video");
-    const skip = new URLSearchParams(location.search).get("intro") === "0" || state.inExtension || navigator.webdriver;
-    let closing = false;
-    const close = () => {
-      if (closing) return;
-      closing = true;
-      video.pause();
-      box.classList.add("done");
-      setTimeout(() => { box.hidden = true; video.removeAttribute("src"); video.load(); }, 700);
-    };
-    const open = () => {
-      closing = false;
-      const name = innerHeight > innerWidth ? "tall" : "wide";
-      video.poster = `/assets/intro_${name}.jpg?v=${INTRO_VER}`;
-      video.src = `/assets/intro_${name}.mp4?v=${INTRO_VER}`;
-      box.classList.remove("done", "playing");
-      box.hidden = false;
-    };
-    $("intro-start").addEventListener("click", () => {
-      box.classList.add("playing");
-      changeBackdrop("lake"); // transition smoothly from warm marble atrium to sunlit terrace
-      video.play().catch(close);
-    });
-    $("intro-skip").addEventListener("click", close);
-    video.addEventListener("ended", close);
-    video.addEventListener("error", () => { if (!box.hidden) close(); });
-    $("replay-intro").addEventListener("click", () => { $("tech-sheet").close(); open(); });
-    if (!skip) open();
-  }
-
   /* ---------- start ---------- */
 
   function wire() {
@@ -3392,7 +3410,7 @@
       window.AtelierShare.open({ ...state.look, room: roomImage, items: state.worn.filter((g) => g.visible !== false) });
     });
 
-    for (const id of ["open-tech", "open-tech-icon"]) $(id).addEventListener("click", () => { renderTech(); $("tech-sheet").showModal(); });
+    for (const id of ["open-tech", "open-tech-tab"]) $(id).addEventListener("click", () => { renderTech(); $("tech-sheet").showModal(); });
     const pop = $("weather-pop");
     const showWeather = (on) => {
       pop.hidden = !on;
@@ -3591,6 +3609,8 @@
 
   (async () => {
     loadWeather();
+    loadGreetManifest();
+    loadGreetClip("model_host");
     if (new URLSearchParams(location.search).get("grant_mic") === "1" && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       navigator.mediaDevices
         .getUserMedia({ audio: true })
@@ -3650,7 +3670,6 @@
     wire();
     wireMobile();
     wireImport();
-    wireIntro();
     renderCats();
     renderWardrobe();
     setPerson((saved && (saved.photo ? saved : state.models.find((m) => m.id === saved.id))) || state.models[0], { isInit: true });

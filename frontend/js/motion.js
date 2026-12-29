@@ -77,7 +77,8 @@
       this.loops = 0;
       this.cycleIdx = 0;
       this.prefer = prefer;
-      this.turned = prefer === "idle";
+      this.turned = prefer === "idle" || prefer === "greet";
+      this.greeted = false;
       this.startTimer = 0;
       this.queuedPose = "";
       this.ready = false;
@@ -131,13 +132,15 @@
             this.play(kind);
           } else if (kind === "idle" || kind === "turn") {
             clearTimeout(this.startTimer);
-            this.startTimer = setTimeout(() => { if (!this.current && !this.dead) this.play(this.has(this.prefer) ? this.prefer : kind); }, 180);
+            this.startTimer = setTimeout(() => { if (!this.current && !this.dead) this.play(this.has(this.prefer) ? this.prefer : kind); }, this.prefer === "greet" ? 2000 : 180);
           } else if (!this.startTimer) {
-            this.startTimer = setTimeout(() => { if (!this.current && !this.dead) this.play(this.has(this.prefer) ? this.prefer : this.has("idle") ? "idle" : this.has("turn") ? "turn" : kind); }, 420);
+            this.startTimer = setTimeout(() => { if (!this.current && !this.dead) this.play(this.has(this.prefer) ? this.prefer : this.has("idle") ? "idle" : this.has("turn") ? "turn" : kind); }, this.prefer === "greet" ? 2400 : 420);
           }
         } else if (this.queuedPose === kind && !this.dragging) {
           this.queuedPose = "";
           this.play(kind);
+        } else if (kind === "greet" && this.prefer === "greet" && !this.greeted && !this.dragging && !this.queuedPose && this.current === "idle" && this.loops === 0) {
+          this.play("greet");
         }
         this.emitState();
       };
@@ -187,6 +190,7 @@
       if (before && before !== c) before.v.pause();
       this.current = kind;
       if (kind === "turn") this.turned = true;
+      if (kind === "greet") this.greeted = true;
       c.v.currentTime = 0;
       if (reduced.matches) this.seekShown = true;
       else c.v.play().catch(() => {});
