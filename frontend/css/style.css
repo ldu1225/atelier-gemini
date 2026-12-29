@@ -520,6 +520,17 @@ code { padding: 1px 6px; border-radius: 6px; background: var(--fill); font-size:
 
 /* ---------- saved looks ---------- */
 
+.looks-sec { font-size: 14px; font-weight: 700; color: var(--ink-2); letter-spacing: -0.01em; margin: 4px 0 12px; }
+.looks-sec + .looks, .looks-sec + .empty { margin-top: 0; }
+.presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 24px; }
+.preset { display: flex; flex-direction: column; text-align: left; padding: 0; border: 1px solid var(--fill-2); border-radius: 18px; overflow: hidden; background: #fff; cursor: pointer; transition: transform 0.16s var(--ease), box-shadow 0.16s var(--ease); }
+.preset:hover { transform: translateY(-2px); box-shadow: var(--shadow-s); }
+.preset img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; object-position: 50% 10%; background: var(--fill); display: block; }
+.preset-meta { padding: 10px 11px 12px; display: flex; flex-direction: column; gap: 3px; }
+.preset-tag { align-self: flex-start; font-size: 11px; font-weight: 700; color: var(--ink-2); background: var(--fill); padding: 2px 7px; border-radius: 999px; }
+.preset-meta strong { font-size: 13px; font-weight: 700; color: var(--ink); line-height: 1.3; }
+.preset-meta small { font-size: 11.5px; color: var(--ink-2); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+@media (max-width: 560px) { .presets { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } }
 .looks { display: grid; gap: 22px; }
 .look { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 18px; align-items: start; }
 .look > img { grid-row: span 2; width: 150px; aspect-ratio: 5 / 9; object-fit: cover; object-position: 50% 60%; display: block; border-radius: 20px; }

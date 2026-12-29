@@ -100,6 +100,7 @@
     mine: [],
     hiddenIds: new Set(),
     looks: [],
+    presets: [],
     person: null, // { id | photo, cutout, box, full_body, mannequin, appearance, face_refs }
     profile: { name: "", gender: "", height_cm: null, weight_kg: null, fit_pref: "regular", brands: [], colors: [] },
     weather: null,
@@ -2377,6 +2378,7 @@
     renderAppearanceCard();
     state.focus = 0;
     renderWardrobe();
+    renderLooks();
     refresh();
     renderPerson(true);
     syncLiveContext();
@@ -2516,14 +2518,54 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
+  function applyPreset(preset) {
+    const model = state.models.find((m) => m.id === preset.model_id);
+    const items = (preset.items || [])
+      .map((id) => state.samples.find((g) => g.id === id))
+      .filter(Boolean)
+      .map((g) => ({ ...g, style: g.category === "outer" ? "open" : "auto", visible: true }));
+    if (!model || !items.length) return;
+    if ($("looks-sheet").open) $("looks-sheet").close();
+    if (!state.person || state.person.id !== model.id) {
+      store("person", { id: model.id });
+      setPerson(model);
+    }
+    dress(items, null);
+  }
+
   function renderLooks() {
     $("looks-count").hidden = !state.looks.length;
     $("looks-count").textContent = state.looks.length;
+    const nodes = [];
+    if (state.presets && state.presets.length) {
+      const curId = state.person && state.person.id;
+      const ordered = [...state.presets].sort((a, b) => (b.model_id === curId ? 1 : 0) - (a.model_id === curId ? 1 : 0));
+      nodes.push(
+        el("h3", { class: "looks-sec" }, "추천 코디 · 즉시 재생"),
+        el("div", { class: "presets" }, ...ordered.map((pr) => {
+          const names = (pr.items || []).map((id) => {
+            const g = state.samples.find((s) => s.id === id);
+            return g ? g.name : "";
+          }).filter(Boolean).join(" · ");
+          const who = pr.model_id === "model_muse" ? "여성" : "남성";
+          return el("button", { type: "button", class: "preset", on: { click: () => applyPreset(pr) } },
+            el("img", { src: pr.photo, alt: pr.title, loading: "lazy" }),
+            el("div", { class: "preset-meta" },
+              el("span", { class: "preset-tag" }, who),
+              el("strong", {}, pr.title),
+              el("small", {}, names)
+            )
+          );
+        })),
+        el("h3", { class: "looks-sec" }, "내가 저장한 룩")
+      );
+    }
     if (!state.looks.length) {
-      $("looks-body").replaceChildren(el("p", { class: "empty" }, "저장한 룩이 여기에 모입니다."));
+      nodes.push(el("p", { class: "empty" }, "저장한 룩이 여기에 모입니다."));
+      $("looks-body").replaceChildren(...nodes);
       return;
     }
-    $("looks-body").replaceChildren(
+    nodes.push(
       el("div", { class: "looks" }, ...state.looks.map((look) => {
         const rec = look.sizeRec;
         const norm = (v) => String(v || "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -2549,6 +2591,7 @@
         );
       }))
     );
+    $("looks-body").replaceChildren(...nodes);
   }
 
   /* ---------- Trend-to-Closet Explorer (Real Brands, Prices, Retailers & Auto-Add to Wardrobe!) ---------- */
@@ -3483,6 +3526,7 @@
     state.models = data.models;
     motionOn = Boolean(data.motion && Motion);
     state.samples = data.garments.map(withOnePrice);
+    state.presets = Array.isArray(data.presets) ? data.presets : [];
     sceneNow = (await load("scene")) || "";
     changeBackdrop("random");
     const rawMine = (await load("mine")) || [];

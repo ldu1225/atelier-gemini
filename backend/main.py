@@ -47,6 +47,7 @@ from backend.config import (
     MAX_WORN_SLOTS,
     MODELS_BY_ID,
     MODELS_CATALOG,
+    PRESET_LOOKS,
     PUBLIC_APP_URL,
     TEXT_FAST_MODEL,
     TEXT_PRIMARY_MODEL,
@@ -346,6 +347,7 @@ def catalog() -> dict[str, Any]:
     return {
         "models": [{k: v for k, v in m.items() if k not in hide} | {"box": BOXES[m["id"]]} | ({"spin": spin[m["id"]]} if m["id"] in spin else {}) for m in MODELS_CATALOG],
         "garments": [{k: v for k, v in g.items() if k not in hide} for g in GARMENTS_CATALOG],
+        "presets": PRESET_LOOKS,
         "motion": True,
         "motion_kinds": list(motion.KINDS),
         "extension_origin": f"chrome-extension://{_VALID_EXTENSION_ID}" if _VALID_EXTENSION_ID else "",

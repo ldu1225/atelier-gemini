@@ -173,3 +173,13 @@ GARMENTS_CATALOG = [
 
 MODELS_BY_ID = {m["id"]: m for m in MODELS_CATALOG}
 GARMENTS_BY_ID = {g["id"]: g for g in GARMENTS_CATALOG}
+
+# Curated 3-piece outfits pre-rendered (2K still + 5 motions) in GCS for instant 1-click try-on.
+PRESET_LOOKS = [
+    {"id": "host_paris_coat", "model_id": "model_host", "title": "파리 만찬 코트 룩", "items": ["m02_camel_coat", "m05_grey_turtleneck", "m08_charcoal_trousers"], "photo": "/assets/presets/host_paris_coat.jpg"},
+    {"id": "host_navy_blazer", "model_id": "model_host", "title": "올드머니 블레이저 룩", "items": ["m03_navy_blazer", "m06_oxford_shirt", "m09_beige_chino"], "photo": "/assets/presets/host_navy_blazer.jpg"},
+    {"id": "host_suede_casual", "model_id": "model_host", "title": "주말 스웨이드 룩", "items": ["m04_suede_bomber", "m07_burgundy_knit", "m08_charcoal_trousers"], "photo": "/assets/presets/host_suede_casual.jpg"},
+    {"id": "muse_paris_trench", "model_id": "model_muse", "title": "파리 트렌치 시크 룩", "items": ["02_butter_trench", "13_cream_turtleneck", "17_ivory_wide"], "photo": "/assets/presets/muse_paris_trench.jpg"},
+    {"id": "muse_tweed_classic", "model_id": "model_muse", "title": "클래식 트위드 룩", "items": ["01_tweed_jacket", "03_sheer_blouse", "19_black_skirt"], "photo": "/assets/presets/muse_tweed_classic.jpg"},
+    {"id": "muse_office_navy", "model_id": "model_muse", "title": "서울 오피스 네이비 룩", "items": ["04_navy_blazer", "14_white_shirt", "17_ivory_wide"], "photo": "/assets/presets/muse_office_navy.jpg"},
+]
