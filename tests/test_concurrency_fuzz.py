@@ -695,7 +695,7 @@ async def test_live_bridge_scenarios() -> None:
         ws.push({"type": "fitted", "ok": True, "fit_id": adj2["fit_id"], "status": "applied", "applied_style": "right_hand", "slot": "bag"})
         await asyncio.sleep(0.1)
         rm_txt = [s[1] for s in say[n_rm:] if s[0] == "text" and s[2]]
-        check(rm_txt and "직접 빼서" in rm_txt[-1] and "변경 완료" not in rm_txt[-1], f"cancelled bag fit never claims success: {rm_txt}")
+        check(rm_txt and "직접 뺐습니다" in rm_txt[-1] and "변경은 하지 않았습니다" in rm_txt[-1] and "피팅 완료" not in rm_txt[-1] and "변경 완료" not in rm_txt[-1], f"cancelled bag fit never claims success: {rm_txt}")
         client.script.put_nowait(SC(turn_complete=True))
         await asyncio.sleep(0.05)
 
@@ -730,7 +730,7 @@ async def test_live_bridge_scenarios() -> None:
             ("unchanged", "이미"),
             ("not_worn", "착용하고 있지 않아"),
             ("error", "바꾸지 못했습니다"),
-            ("removed_by_user", "직접 빼서"),
+            ("removed_by_user", "직접 뺐습니다"),
             ("cancelled", ""),
         ):
             fid = b._start_fitting("adjust_wearing", "b1", "bag", "left_hand")
@@ -1207,7 +1207,7 @@ async def test_qa_regressions() -> None:
         check(not bpf.cancelled and "모자A" in bpf.concurrent_removed, f"P1#5 partial batch removal keeps active: {bpf}")
         before = len(told)
         await b2._on_fitted({"fit_id": bfid, "ok": True, "status": "applied", "worn_ids": ["shoe1"]})
-        check(len(told) == before + 1 and "직접 빼서 변경이 취소" not in told[-1] and "모자A" in told[-1], f"P1#5 surviving batch item applied with removed note: {told[-1]}")
+        check(len(told) == before + 1 and "직접 뺐습니다" not in told[-1] and "모자A" in told[-1], f"P1#5 surviving batch item applied with removed note: {told[-1]}")
 
         bfid2 = b2._start_fitting("import_and_wear", "hat2", "headwear")
         bpf2 = b2.pending_fits[bfid2]
