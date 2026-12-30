@@ -269,7 +269,7 @@
       if (this.ended) return false;
       const isControl = Boolean(msg && (msg.type === "hello" || msg.type === "stop"));
       const isBootstrap = Boolean(msg && (msg.type === "context" || msg.type === "video"));
-      const isQueueable = Boolean(msg && (msg.type === "text" || msg.type === "fitted"));
+      const isQueueable = Boolean(msg && (msg.type === "text" || msg.type === "fitted" || msg.type === "design_done"));
       const canSendNow =
         this.ws &&
         this.ws.readyState === WebSocket.OPEN &&
@@ -293,6 +293,11 @@
           const dropIdx = this.pendingMsgs.findIndex((m) => m.type === "fitted");
           if (dropIdx >= 0) this.pendingMsgs.splice(dropIdx, 1);
         }
+        this.pendingMsgs.push(msg);
+        return true;
+      }
+      if (msg && msg.type === "design_done") {
+        this.pendingMsgs = this.pendingMsgs.filter((m) => m.type !== "design_done" || m.request_id !== msg.request_id);
         this.pendingMsgs.push(msg);
         return true;
       }

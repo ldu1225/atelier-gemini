@@ -12,7 +12,7 @@
   const SHOW_CYCLE = ["walk", "glance", "side", "turn"];
   const IDLE_BETWEEN = 1; // 1 idle loop (4 s) between featured poses/turns
   const REVOKE_DELAY_MS = 15000;
-  const PRIVATE_KEY_RE = /(?:^|[:|+])(?:me|live|imp|mine|search|trend)-/;
+  const PRIVATE_KEY_RE = /(?:^|[:|+])(?:me|live|imp|mine|search|trend|design)-/;
   const isGoodClip = (clip) => Boolean(clip && clip.meta && clip.meta.ok !== false && clip.meta.dressed !== false);
   const deferRevoke = (url) => {
     if (typeof url === "string" && url.startsWith("blob:")) {

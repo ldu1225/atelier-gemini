@@ -20,6 +20,7 @@ import smtplib
 import threading
 import time
 import zipfile
+from datetime import date
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict, defaultdict, deque
 from contextlib import asynccontextmanager
@@ -53,6 +54,7 @@ from backend.config import (
     MODELS_BY_ID,
     MODELS_CATALOG,
     PRESET_LOOKS,
+    PROJECT_ID,
     PUBLIC_APP_URL,
     SMTP_FROM,
     SMTP_HOST,
@@ -63,7 +65,7 @@ from backend.config import (
     TEXT_FAST_MODEL,
     TEXT_PRIMARY_MODEL,
 )
-from backend.services import fashion_ai, imaging, loop_watch, motion, weather, web_fetch
+from backend.services import design_studio, fashion_ai, imaging, loop_watch, motion, weather, web_fetch
 from backend.services.live_bridge import handle_live_websocket
 
 logging.basicConfig(level=logging.INFO)
@@ -102,12 +104,14 @@ _PUBLIC_ORIGIN = _safe_public_origin(PUBLIC_APP_URL)
 async def lifespan(_: FastAPI):
     threading.Thread(target=imaging.warm_up, daemon=True).start()
     motion.cache.hydrate_async()
+    if PROJECT_ID:
+        threading.Thread(target=_warm_trend_boards, daemon=True, name="trend-boards").start()
     watcher = asyncio.create_task(loop_watch.watch_loop())
     yield
     watcher.cancel()
 
 
-app = FastAPI(title="Atelier Gemini", version="14.0.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Atelier Gemini", version="15.0.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.middleware("http")
@@ -338,6 +342,7 @@ def health() -> dict[str, Any]:
             "browse_items_list": True,
             "adjust_wearing": True,
             "fit_correlation": True,
+            "design_studio": True,
             "email_configured": EMAIL_CONFIGURED,
         },
     }
@@ -901,6 +906,200 @@ def trends(q: str = Query(default="", max_length=160)) -> dict[str, Any]:
 @app.post("/api/trends/ask", dependencies=[Depends(rate_limit)])
 def trends_ask(req: TrendAskRequest) -> dict[str, Any]:
     return _cached_trends(req.query, req.appearance.model_dump(), req.favorites)
+
+
+# ---------------------------------------------------------------- design studio (customer sketches are never stored)
+
+
+class DesignColor(BaseModel):
+    name: str = Field(default="", max_length=40)
+    hex: str = Field(default="", max_length=9)
+
+
+class DesignElement(BaseModel):
+    title: str = Field(default="", max_length=40)
+    visual: str = Field(default="", max_length=300)
+
+
+class DesignPiece(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    category: str = Field(max_length=12)
+    color: str = Field(default="", max_length=40)
+    closed: bool = False
+
+
+class DesignConcept(BaseModel):
+    title: str = Field(default="", max_length=40)
+    point: str = Field(default="", max_length=80)
+    visual: str = Field(min_length=1, max_length=900)
+    pieces: list[DesignPiece] = Field(min_length=1, max_length=design_studio.MAX_PIECES)
+
+
+class DesignPin(BaseModel):
+    n: int = Field(ge=1, le=99)
+    text: str = Field(default="", max_length=300)
+
+
+class DesignBoardRequest(BaseModel):
+    query: str = Field(default="", max_length=160)
+    appearance: AppearanceProfile = Field(default_factory=AppearanceProfile)
+
+
+class DesignConceptsRequest(BaseModel):
+    brief: str = Field(default="", max_length=600)
+    colors: list[DesignColor] = Field(default_factory=list, max_length=8)
+    designs: list[DesignElement] = Field(default_factory=list, max_length=8)
+    count: int = Field(default=4, ge=1, le=design_studio.MAX_SKETCHES)
+    reference: str = Field(default="", max_length=MAX_IMAGE_BYTES * 2)
+    appearance: AppearanceProfile = Field(default_factory=AppearanceProfile)
+
+
+class DesignSketchRequest(BaseModel):
+    concept: DesignConcept
+    reference: str = Field(default="", max_length=MAX_IMAGE_BYTES * 2)
+
+
+class DesignReadRequest(BaseModel):
+    image: str = IMAGE_FIELD
+
+
+class DesignReviseRequest(BaseModel):
+    image: str = IMAGE_FIELD
+    marked: str = Field(default="", max_length=MAX_IMAGE_BYTES * 2)
+    comment: str = Field(default="", max_length=800)
+    pins: list[DesignPin] = Field(default_factory=list, max_length=12)
+    colors: list[Annotated[str, Field(max_length=9)]] = Field(default_factory=list, max_length=16)
+    pieces: list[DesignPiece] = Field(default_factory=list, max_length=design_studio.MAX_PIECES)
+    title: str = Field(default="", max_length=40)
+
+
+class DesignGarmentRequest(BaseModel):
+    image: str = IMAGE_FIELD
+    piece: DesignPiece
+
+
+_boards: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_boards_lock = threading.Lock()
+
+
+def _trend_board(query: str, appearance: dict[str, Any]) -> dict[str, Any]:
+    """One board per question and week. Only the default question is kept beyond this process; customers' own wording never is."""
+    topic = " ".join((query or "").split())[:160]
+    gender = fashion_ai.clean_appearance(appearance).get("gender_presentation", "")
+    gender = gender if gender in ("남성", "여성") else ""  # free text never reaches the shared board
+    key = motion.digest("trend-board", topic.lower(), gender, design_studio.season_year(), list(date.today().isocalendar()[:2]))
+    with _boards_lock:
+        if key in _boards:
+            _boards.move_to_end(key)
+            return _boards[key]
+    kept = motion.cache.get(key) if not topic else None
+
+    def ask() -> dict[str, Any]:
+        board = design_studio.trend_board(topic, {"gender_presentation": gender})
+        if not topic:
+            motion.cache.put(key, json.dumps(board, ensure_ascii=False).encode(), {}, True)
+        return board
+
+    board = json.loads(kept[0]) if kept else motion.cache.once(key, ask)
+    with _boards_lock:
+        _boards[key] = board
+        while len(_boards) > 32:
+            _boards.popitem(last=False)
+    return board
+
+
+def _element_picture(title: str, visual: str) -> str:
+    key = motion.digest("trend-element", title, visual)
+    hit = motion.cache.get(key)
+    if hit:
+        return hit[0].decode()
+
+    def draw() -> str:
+        url = design_studio.element_picture(title, visual)
+        with _boards_lock:  # only pictures of the shared default boards outlive this process
+            shared = any(not b["query"] and any(d["title"] == title and d["visual"] == visual for d in b["designs"]) for b in _boards.values())
+        motion.cache.put(key, url.encode(), {}, shared)
+        return url
+
+    return motion.cache.once(key, draw)
+
+
+def _warm_trend_boards() -> None:
+    for gender in ("남성", "여성"):
+        try:
+            board = _trend_board("", {"gender_presentation": gender})
+            with ThreadPoolExecutor(3, thread_name_prefix="trend-art") as pool:
+                list(pool.map(lambda d: _element_picture(d["title"], d["visual"]), board["designs"]))
+        except Exception as exc:
+            logger.warning("trend board warm-up skipped (%s): %s", gender, str(exc)[:140])
+
+
+@app.post("/api/design/board", dependencies=[Depends(rate_limit)])
+def design_board(req: DesignBoardRequest) -> dict[str, Any]:
+    return _run("design board", lambda: _trend_board(req.query, req.appearance.model_dump()))
+
+
+@app.post("/api/design/element", dependencies=[Depends(rate_limit)])
+def design_element(req: DesignElement) -> dict[str, Any]:
+    if not req.title.strip() or not req.visual.strip():
+        raise HTTPException(400, "디자인 요소 설명이 필요합니다.")
+    return _run("design element", lambda: {"image": _element_picture(req.title, req.visual)})
+
+
+@app.post("/api/design/concepts", dependencies=[Depends(rate_limit)])
+def design_concepts(req: DesignConceptsRequest) -> dict[str, Any]:
+    if not (req.brief.strip() or req.colors or req.designs or req.reference):
+        raise HTTPException(400, "만들고 싶은 옷을 적거나 트렌드를 골라 주세요.")
+    reference = _decode(req.reference) if req.reference else None
+    return _run(
+        "design concepts",
+        lambda: {
+            "concepts": design_studio.concepts(
+                req.brief,
+                [c.model_dump() for c in req.colors],
+                [d.model_dump() for d in req.designs],
+                req.count,
+                req.appearance.model_dump(),
+                reference,
+            )
+        },
+    )
+
+
+@app.post("/api/design/sketch", dependencies=[Depends(rate_limit)])
+def design_sketch(req: DesignSketchRequest) -> dict[str, Any]:
+    reference = _decode(req.reference) if req.reference else None
+    return _run("design sketch", lambda: design_studio.sketch(req.concept.model_dump(), reference))
+
+
+@app.post("/api/design/read", dependencies=[Depends(rate_limit)])
+def design_read(req: DesignReadRequest) -> dict[str, Any]:
+    raw = _decode(req.image)
+    return _run("design read", lambda: design_studio.read_design(raw))
+
+
+@app.post("/api/design/revise", dependencies=[Depends(rate_limit)])
+def design_revise(req: DesignReviseRequest) -> dict[str, Any]:
+    raw = _decode(req.image)
+    marked = _decode(req.marked) if req.marked else None
+    return _run(
+        "design revise",
+        lambda: design_studio.revise(
+            raw,
+            marked,
+            req.comment,
+            [p.model_dump() for p in req.pins],
+            [p.model_dump() for p in req.pieces],
+            req.title,
+            req.colors,
+        ),
+    )
+
+
+@app.post("/api/design/garment", dependencies=[Depends(rate_limit)])
+def design_garment(req: DesignGarmentRequest) -> dict[str, Any]:
+    raw = _decode(req.image)
+    return _run("design garment", lambda: design_studio.garment(raw, req.piece.model_dump()))
 
 
 @app.websocket("/ws/live")

@@ -44,6 +44,9 @@ SCENES = ("terrace", "lake", "pearl", "skyline", "pink")
 SEARCH_TIMEOUT_S = 75.0
 REATTACH_GRACE_S = 60.0
 FIT_TTL_S = 180.0
+DESIGN_ACTIONS = ("trend", "sketch", "pick", "edit", "previous", "wear", "share")
+DESIGN_TTL_S = 240.0
+BUDGET_PENDING_S = 120.0  # a garment sent to the browser counts as worn this long before it is reported
 _ADJUST_SLOTS = ("bag", "outer", "top")
 _CONCRETE_BAG_STYLES = frozenset(s for s in STYLES_BY_SLOT["bag"] if s != "auto")
 _RELATIVE_STYLES = frozenset({"opposite", "opposite_hand", "opposite_shoulder"})
@@ -177,7 +180,8 @@ LIVE_TOOLS = [
                                 },
                                 required=["query", "category"],
                             ),
-                        )
+                        ),
+                        "budget_won": types.Schema(type=types.Type.INTEGER, description="고객이 예산을 말했으면 원 단위 숫자 (예: 백만 원이면 1000000). 말하지 않았으면 넣지 않습니다."),
                     },
                     required=["items"],
                 ),
@@ -215,6 +219,7 @@ LIVE_TOOLS = [
                             type=types.Type.INTEGER,
                             description="items에 1개 일반 검색어만 넣었을 때 확장할 서로 다른 모델 개수 (1~4, 여러 개/리스트 요청이면 3).",
                         ),
+                        "budget_won": types.Schema(type=types.Type.INTEGER, description="고객이 예산을 말했으면 원 단위 숫자 (예: 백만 원이면 1000000). 말하지 않았으면 넣지 않습니다."),
                     },
                     required=["items"],
                 ),
@@ -369,6 +374,28 @@ LIVE_TOOLS = [
                     required=["to"],
                 ),
             ),
+            types.FunctionDeclaration(
+                name="design_studio",
+                description=(
+                    "고객이 옷을 직접 디자인하는 '디자인 스튜디오'를 조작합니다. 파는 상품을 찾는 것이 아니라 새 옷을 그리고 고치는 일에는 반드시 이 툴을 쓰세요. "
+                    "trend=다음 시즌 유행 컬러와 디자인을 화면에 띄우기, sketch=말한 내용으로 시안 여러 장 그리기, pick=번호로 시안 고르기, "
+                    "edit=고른 시안 고치기(고객이 화면에 그린 선과 번호 코멘트도 함께 반영됨), previous=바로 전 버전으로 되돌리기, "
+                    "wear=고른 시안을 실제 옷으로 만들어 입히기, share=시안 그림 공유 창 열기."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "action": types.Schema(type=_STR, enum=list(DESIGN_ACTIONS)),
+                        "text": types.Schema(
+                            type=_STR,
+                            description="trend면 궁금한 주제(없으면 비움), sketch면 만들 옷 설명 전체, edit면 바꿀 점을 고객이 말한 그대로 빠짐없이. 나머지는 비웁니다.",
+                        ),
+                        "number": types.Schema(type=types.Type.INTEGER, description="pick일 때 시안 번호 (1부터)"),
+                        "count": types.Schema(type=types.Type.INTEGER, description="sketch일 때 장수 (1~4, 말이 없으면 4)"),
+                    },
+                    required=["action"],
+                ),
+            ),
         ]
     )
 ]
@@ -420,6 +447,77 @@ def refers_to_closet(text: str) -> bool:
     return bool(_CLOSET_REF_RE.search(text))
 
 
+_DESIGN_WORD_RE = re.compile(r"시안|스케치|도안|디자인(?:을|를|도)?\s*(?:해|하(?:고|자|게|려|면|기|는\s)|그려|만들|직접)|직접\s*(?:디자인|그려|만들)|나만의\s*(?:옷|디자인)")
+_DESIGN_DO_RE = re.compile(r"(?:줘|주세요|달라|줄래|주라|해\s*봐|보자|하자|할래|싶어|싶은데|바꿔|고쳐|늘려|줄여|그려|만들어|넣어|빼|추가해|없애)\W*$")
+_DESIGN_EDIT_RE = re.compile(
+    r"바꿔|바꾸|고쳐|고치|수정|늘려|늘리|줄여|줄이|추가|넣어|넣고|빼|없애|지워|반영|짧게|길게|크게|작게|넓게|좁게|두껍|얇게|진하|연하|밝게|어둡|올려|내려|달아|그려|"
+    r"(?:빨강|빨간|파랑|파란|노랑|노란|초록|검정|검은|블랙|화이트|흰|네이비|베이지|골드|실버|핑크|보라|갈색|브라운|그레이|회색|버건디|카멜)\S*\s*(?:으로|로)"
+)
+_DESIGN_WEAR_RE = re.compile(r"입혀|입어\s*(?:보|볼|봐)|입을래|입을게|착용|피팅")
+_DESIGN_BACK_RE = re.compile(r"되돌|이전\s*(?:걸|거|것|버전|시안)?\s*(?:으로|로)|아까\s*(?:걸|거|것|버전|시안)?\s*(?:으로|로)|원래대로|취소")
+_DESIGN_NUM_RE = re.compile(r"(?:([1-8])\s*번|(첫|두|세|네|다섯|여섯)\s*번\s*째|(?<![가-힣])([일이삼사오육])\s*번\s*(?=으로|을))")
+_NUM_KO = {"첫": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6}
+
+
+_DESIGN_POINT_RE = re.compile(r"이거|이걸|이\s*(?:옷|버전|그림)|이대로|그대로|그거|그걸|시안|디자인|스케치|방금|고친|수정한|\d\s*번")
+
+
+def wants_design(text: str, studio: dict[str, Any]) -> dict[str, Any] | None:
+    """What the customer asked the design studio to do; None when it is a question, small talk or about real products."""
+    t = (text or "").strip()
+    if not t or re.search(r"\?|어때|을까|할까|지\s*(?:는\s*)?마|말고\s*$", t) or re.search(r"찾아|검색|옷장|브랜드|배경|저장|공유|이메일|메일|링크|가격", t):
+        return None
+    if fashion_ai.parse_budget(t, 100_000_000):
+        return None  # money is about real products
+    is_open = bool(studio.get("open"))
+    selected = studio.get("selected")
+    if not is_open:
+        return {"action": "sketch", "text": t} if _DESIGN_WORD_RE.search(t) and _DESIGN_DO_RE.search(t) else None
+    num = _DESIGN_NUM_RE.search(t)
+    if num and studio.get("sketches") and re.search(r"골라|고를|선택|으로\s*(?:할|하|가|해)|할게|좋|열어|보여|마음에|들어", t) and not _DESIGN_EDIT_RE.search(re.sub(r"골라|들어", "", t)):
+        return {"action": "pick", "number": int(num.group(1)) if num.group(1) else _NUM_KO[num.group(2) or num.group(3)]}
+    # '구찌 가방 입혀 줘' is about a product; '입혀 줘' and '이걸로 입어 볼래' are about the sketch on the board.
+    if selected and _DESIGN_WEAR_RE.search(t) and (_DESIGN_POINT_RE.search(t) or not (slots_mentioned(t) or re.search(r"[가-힣A-Za-z]+\s*(?:걸로|거로|제품|상품)", t))):
+        return {"action": "wear"}
+    if selected and _DESIGN_BACK_RE.search(t):
+        return {"action": "previous"}
+    if selected and _DESIGN_EDIT_RE.search(t) and _DESIGN_DO_RE.search(t) and not re.search(r"시안\s*(?:을|를)?\s*(?:다시|새로|더)\s*그려", t):
+        return {"action": "edit", "text": t}
+    if _DESIGN_DO_RE.search(t) and (_DESIGN_WORD_RE.search(t) or (not studio.get("sketches") and re.search(r"그려|만들어", t))):
+        return {"action": "sketch", "text": t}
+    return None
+
+
+def _clean_studio(raw: Any) -> dict[str, Any]:
+    """Untrusted browser state, cut down to short text the stylist can talk about."""
+    if not isinstance(raw, dict):
+        return {}
+
+    def names(val: Any, count: int, cap: int) -> list[str]:
+        return [t for t in (_s(x, cap) for x in val[:count] if isinstance(x, str)) if t] if isinstance(val, list) else []
+
+    def num(val: Any) -> int:
+        return val if isinstance(val, int) and not isinstance(val, bool) and 0 <= val <= 99 else 0
+
+    out: dict[str, Any] = {"open": raw.get("open") is True, "stage": raw.get("stage") if raw.get("stage") in ("trend", "pick", "edit") else "trend", "busy": raw.get("busy") is True}
+    trend = raw.get("trend")
+    if isinstance(trend, dict):
+        out["trend"] = {"year": trend.get("year") if isinstance(trend.get("year"), int) else "", "colors": names(trend.get("colors"), 6, 20), "designs": names(trend.get("designs"), 6, 20)}
+    rows = raw.get("sketches")
+    out["sketches"] = [
+        {"n": num(r.get("n")), "title": _s(r.get("title"), 24), "point": _s(r.get("point"), 60)}
+        for r in (rows[:8] if isinstance(rows, list) else [])
+        if isinstance(r, dict) and num(r.get("n"))
+    ]
+    sel = raw.get("selected")
+    if isinstance(sel, dict) and num(sel.get("n")):
+        out["selected"] = {"n": num(sel.get("n")), "title": _s(sel.get("title"), 24), "pieces": names(sel.get("pieces"), 3, 40), "edits": num(sel.get("edits"))}
+    marks = raw.get("marks")
+    if isinstance(marks, dict):
+        out["customer_marks"] = {"strokes": min(99, marks["strokes"]) if isinstance(marks.get("strokes"), int) else 0, "notes": names(marks.get("notes"), 12, 200)}
+    return out
+
+
 _ACCESSORY_SLOT_SET = set(ACCESSORY_SLOTS)
 _ACCESSORY_ALIASES = frozenset({"hat", "hats", "cap", "caps", "bags", "glasses", "sunglasses", "jewelry", "jewellery", "accessories", "watch", "belt", "scarf"})
 _KNOWN_TOOLS = frozenset({
@@ -435,6 +533,7 @@ _KNOWN_TOOLS = frozenset({
     "save_look",
     "share_look",
     "email_look",
+    "design_studio",
 })
 _BROWSE_ONLY_RE = re.compile(
     r"(?:입히|씌우|신기|걸치|입혀\s*주|씌워\s*주|신겨\s*주)(?:지(?:는|도|만)?|진)\s*말|"
@@ -654,7 +753,7 @@ _LEAK_CLOSE_RE = re.compile(
 )
 _LEAK_CALL_INLINE_RE = re.compile(r"<\s*call\s*:[a-z0-9_]+", re.I)
 _LEAK_PIPE_RE = re.compile(r"<\|[^|>]+\|>")
-_LEAK_JSON_KEYS = frozenset({"items", "query", "slots", "style", "garment_id", "garment_ids", "scene", "angle", "question", "arguments", "parameters", "function", "function_call", "tool_name"})
+_LEAK_JSON_KEYS = frozenset({"action", "items", "query", "slots", "style", "garment_id", "garment_ids", "scene", "angle", "question", "arguments", "parameters", "function", "function_call", "tool_name"})
 _LEAK_BARE_CALL_RE = re.compile(
     r"(?:print\s*\(\s*)?(?:default_api\s*\.\s*)?(?:" + "|".join(sorted(_KNOWN_TOOLS)) + r")\s*\(",
     re.I,
@@ -909,6 +1008,8 @@ def _infer_tool_from_obj(obj: dict[str, Any]) -> tuple[str, dict[str, Any]] | No
             args = None
     if name in _KNOWN_TOOLS and isinstance(args, dict):
         return name, args
+    if obj.get("action") in DESIGN_ACTIONS:
+        return "design_studio", {k: v for k, v in obj.items() if k in ("action", "text", "number", "count")}
     if isinstance(obj.get("items"), list):
         return "search_and_try_on", {"items": obj["items"]}
     if isinstance(obj.get("query"), str):
@@ -1175,6 +1276,8 @@ def _format_context_block(
     weather: dict[str, str],
     bag_side: str = "",
     current_angle: str = "0",
+    studio: dict[str, Any] | None = None,
+    budget: dict[str, Any] | None = None,
 ) -> str:
     worn = [{**w, "price": spoken_won(w["price"])} for w in worn]
     merged_app = {k: v for k, v in appearance.items() if k != "base_outfit"}
@@ -1192,6 +1295,10 @@ def _format_context_block(
     }
     if bag_side:
         payload["bag_side"] = bag_side
+    if studio:
+        payload["design_studio"] = studio
+    if budget and budget.get("won"):
+        payload["budget"] = {"limit": spoken_won(f"{budget['won']:,}원"), "for": "상품 하나당" if budget.get("each") else "전부 합쳐서"}
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -1256,8 +1363,15 @@ def _instruction(
         "자료를 그대로 읽지 말고 고객의 체형, 피부톤, 입은 옷에 맞춰 풀어 줍니다. "
         "아래 목차에 걸리는 질문은 안다고 생각해도 기억으로 답하지 마세요. 아무 말도 하기 전에 fashion_insight를 호출하고, 답에는 자료에 나온 전문 용어나 기준(기장, 조직, 가닥 수, 비율, 유래 등)을 하나 이상 넣습니다.\n"
         f"자료실 목차: {fashion_knowledge.topics()}\n"
-        "11. '[진행 상황]', '[검색 결과]', '[추천 리스트]', '[피팅 완료]'로 시작하는 글은 고객의 말이 아니라 시스템 알림입니다. 읽거나 언급하지 말고 안내대로 이어서 말하세요.\n"
+        "11. '[진행 상황]', '[검색 결과]', '[추천 리스트]', '[피팅 완료]', '[디자인]'으로 시작하는 글은 고객의 말이 아니라 시스템 알림입니다. 읽거나 언급하지 말고 안내대로 이어서 말하세요.\n"
         "12. '<function_calls>', '<tool_code>', '<invoke>', '<thought>', JSON, 코드 블록, 함수 이름(search_and_try_on, adjust_wearing 등)을 절대로 소리 내어 읽거나 텍스트로 출력하지 마세요. 모든 기능은 반드시 내장 함수 호출로만 실행합니다.\n"
+        "13. **예산은 절대 조건입니다.** 고객이 예산을 말하면 budget_won에 원 단위로 넣어 검색하고, 이후 검색에도 계속 지킵니다. 예산을 넘는 상품은 추천하거나 언급하지 않습니다. "
+        "'이런 비슷한 룩'처럼 분위기만 말했으면 검색어에 명품 브랜드를 넣지 말고 색, 실루엣, 종류로만 적으세요. "
+        "대답은 '백만 원 안에서 비슷한 느낌으로 맞춰 볼게요.'처럼 사람이 말하듯 한 문장으로 끝냅니다. '제한된 예산 안에서', '대체 아이템', '대안을 확인하고 있어요' 같은 딱딱한 말과 같은 뜻의 반복은 쓰지 않습니다.\n"
+        "14. **디자인 스튜디오:** 고객이 옷을 직접 디자인하거나 시안, 스케치, 내년 유행으로 새 옷 만들기를 말하면 design_studio를 씁니다. "
+        "상태 데이터의 design_studio.open이 true면 고객은 시안을 보며 이야기하는 중입니다. 이때 '소매를 짧게', '여기 포켓 달아 줘', '빨간색으로' 같은 말은 입은 옷이 아니라 시안 이야기이므로 edit를, '이걸로 입어 볼래'는 wear를 부르세요. "
+        "고객이 시안 위에 그린 선과 번호 코멘트는 이미지와 customer_marks로 함께 보입니다. '여기', '이 부분'은 그 표시를 가리킵니다. 의견만 물으면 툴 없이 디자이너로서 솔직하게 답하세요. "
+        "brand가 '내 디자인'인 옷은 고객이 직접 만든 옷이라 가격과 구매처가 없습니다.\n"
         "\n[사실 규칙]\n"
         "- 고객이 입은 옷은 currently_worn 목록뿐입니다. 목록에 없는 옷을 입고 있다고 말하지 않습니다.\n"
         "- 가격은 고객이 물을 때만 말합니다. 먼저 꺼내지 않습니다. 물으면 데이터의 price에 적힌 한글을 그대로 읽습니다. 예: '백삼십이만 원'. '일백', '일천', '일십'처럼 앞에 '일'을 붙이지 않습니다. '몇백만 원대' 같은 표현은 쓰지 않습니다. price_checked가 false인 가격은 판매 페이지에서 직접 확인한 값이 아니므로 '참고 가격으로'라고 붙여 말합니다. 가격이 비어 있으면 매장 확인이 필요하다고 말합니다.\n"
@@ -1312,6 +1426,12 @@ class _Bridge:
         self.size_rec = _clean_size_rec(hello.get("size_rec"))
         self.saved_looks = _clean_saved_looks(hello.get("saved_looks"))
         self.weather = _clean_weather(hello.get("weather"))
+        self.studio = _clean_studio(hello.get("studio"))
+        self.shared_at = 0.0
+        self.budget_before = 0  # the budget when this utterance began, so "50만원 더 올려줘" is added only once
+        self.budget_picks: dict[str, dict[str, Any]] = {}  # garment id -> slot, won, at, seen: what was put on within this budget, oldest first
+        self.budget: dict[str, Any] = {}  # what the customer said they can spend; holds until they change it
+        self.designing: dict[str, tuple[str, float]] = {}  # request id -> (action, started) of studio work the browser is doing
 
         self.session: Any = None
         self.gen = 0
@@ -1523,6 +1643,8 @@ class _Bridge:
             self.weather,
             self.bag_side,
             self.current_angle,
+            self.studio,
+            self.budget,
         )
 
     async def _flush_ctx(self, ignore_floor: bool = False, ignore_tools: bool = False) -> None:
@@ -1593,6 +1715,10 @@ class _Bridge:
                 task = asyncio.create_task(self._on_fitted(msg))
                 self.replies.add(task)
                 task.add_done_callback(self.replies.discard)
+            elif kind == "design_done":
+                task = asyncio.create_task(self._on_design_done(msg))
+                self.replies.add(task)
+                task.add_done_callback(self.replies.discard)
             elif kind == "text":
                 await self._send_text(str(msg.get("text", ""))[:600])
             elif kind == "stop":
@@ -1621,10 +1747,13 @@ class _Bridge:
         has_worn_field = "worn" in msg
         if has_worn_field:
             self.worn = _clean_worn(msg.get("worn"))
+            self._picks_on()  # note what has arrived, so that taking it off frees its share of the budget
         if "bag_side" in msg:
             self.bag_side = _clean_bag_side(msg.get("bag_side"))
         elif has_worn_field and not any(w.get("slot") == "bag" for w in self.worn):
             self.bag_side = ""
+        if "studio" in msg:
+            self.studio = _clean_studio(msg.get("studio"))
         if "current_angle" in msg:
             self.current_angle = _s(msg.get("current_angle"), 12) or "0"
         self.has_look = bool(msg.get("has_look")) if "has_look" in msg else bool(self.worn)
@@ -1677,6 +1806,8 @@ class _Bridge:
         new_persona = self._persona_key()
         if new_persona != prev_persona:
             self._persona = new_persona
+            if any(a and b and a != b for a, b in zip((prev_persona or ())[:2], new_persona[:2])):
+                self.budget, self.budget_picks, self.budget_before = {}, {}, 0  # another person, another purse; a corrected height is not
             _resume.pop(self.sid, None)
             call_name, gender, h, w = new_persona
             specs = [x for x in (gender, f"{h}cm" if h else "", f"{w}kg" if w else "") if x]
@@ -1695,6 +1826,7 @@ class _Bridge:
         self.busy_since = None
         await self._flush_ctx(ignore_floor=True)
         self.user_text, self.user_text_closed, self.acted, self.shown, self._corrected_unsupported = text, True, False, [], False
+        self.budget_before = int(self.budget.get("won") or 0)
         self.quiet, self.open_question = wants_quiet(text), False
         self._mark_busy()
         sent = await self._write(
@@ -1849,6 +1981,7 @@ class _Bridge:
             self._mark_busy()
             if self.user_text_closed:
                 self.user_text, self.user_text_closed, self.acted, self.shown, self._corrected_unsupported = "", False, False, [], False
+                self.budget_before = int(self.budget.get("won") or 0)
             self.open_question, self.last_said = False, ""
             self.user_text = (self.user_text + sc.input_transcription.text)[-600:]
             self.quiet = wants_quiet(self.user_text)
@@ -1884,13 +2017,16 @@ class _Bridge:
             self.open_question = self.open_question or "?" in self.last_said
             turn_said = self.last_said
             self.last_said = ""
+            self._note_budget()
             await self._rescue_leaked_tool_calls(raw_turn)
-            await self._adjust_wearing_if_model_forgot()
-            await self._take_off_if_model_forgot()
-            await self._try_on_if_model_forgot()
-            await self._browse_if_model_forgot(turn_said)
-            await self._correct_unsupported_promise(turn_said)
-            await self._show_info_if_model_forgot()
+            await self._design_if_model_forgot()
+            if not self.studio.get("open"):  # at the drawing board, "소매를 줄여 줘" is about the sketch, not the clothes being worn
+                await self._adjust_wearing_if_model_forgot()
+                await self._take_off_if_model_forgot()
+                await self._try_on_if_model_forgot()
+                await self._browse_if_model_forgot(turn_said)
+                await self._correct_unsupported_promise(turn_said)
+                await self._show_info_if_model_forgot()
             if turn_said.strip():
                 self.prev_stylist_said = turn_said[-240:]
             if (
@@ -1903,6 +2039,7 @@ class _Bridge:
                 self.last_request_text = self.user_text.strip()[-200:]
             if self.user_text_closed:
                 self.user_text = ""
+                self.budget_before = int(self.budget.get("won") or 0)
             await self._ws_send({"type": "turn_complete"})
             await self._flush_ctx()
 
@@ -1924,7 +2061,15 @@ class _Bridge:
             "share_look",
             "email_look",
             "fashion_insight",
+            "design_studio",
         )
+        if call.name == "design_studio":
+            return await self._design(args)
+        if self.studio.get("open") and call.name in ("search_and_try_on", "browse_items", "adjust_wearing", "wear_from_closet"):
+            meant = wants_design(self.user_text, self.studio)
+            if meant:
+                logger.info("overrode %s -> design_studio %s", call.name, meant["action"])
+                return await self._design(meant)
         if call.name == "browse_items":
             return self._start_search(call, args, wear=False)
         if call.name == "search_and_try_on":
@@ -2007,6 +2152,130 @@ class _Bridge:
             }
         return {"error": "알 수 없는 기능입니다."}
 
+    # ------------------------------------------------------------ design studio (the browser draws; we pass on wishes and results)
+
+    async def _design(self, args: dict[str, Any]) -> dict[str, Any]:
+        action = str(args.get("action", ""))
+        if action not in DESIGN_ACTIONS:
+            return {"error": "trend, sketch, pick, edit, previous, wear, share 중 하나를 고르세요."}
+        text = _s(args.get("text"), 400)
+        if action in ("edit", "sketch") and not text:
+            text = _s(self.user_text, 400)
+        now = time.monotonic()
+        self.designing = {k: v for k, v in self.designing.items() if now - v[1] < DESIGN_TTL_S}
+        if action != "trend" and any(a in ("sketch", "edit", "wear") for a, _ in self.designing.values()):
+            return {"error": "앞서 부탁한 작업이 아직 진행 중입니다. 끝나면 바로 이어서 하겠다고 한 문장으로만 말하세요."}
+        number = args.get("number") if isinstance(args.get("number"), int) and not isinstance(args.get("number"), bool) else 0
+        count = args.get("count") if isinstance(args.get("count"), int) and not isinstance(args.get("count"), bool) else 4
+        if action == "share":
+            if now - self.shared_at < 6:
+                return {"result": "공유 창은 이미 열려 있습니다. 다시 말하지 마세요."}
+            self.shared_at = now
+            story = "story" if "스토리" in self.user_text else "feed"
+            net = next((n for n, pat in (("instagram", r"인스타|instagram"), ("threads", r"스레드|threads"), ("x", r"트위터|엑스|\bx\b")) if re.search(pat, self.user_text, re.I)), "")
+            opened = f"공유 창을 열었습니다({'스토리 9:16' if story == 'story' else '피드 4:5'}). 자동 게시는 할 수 없으니 고객이 직접 버튼을 눌러 올리도록 한 문장으로 안내하세요. 이미 올렸다고 말하지 마세요."
+            wants_sketch = bool(self.studio.get("selected") and re.search(r"시안|스케치|그림|그린\s*(?:거|것|걸)", self.user_text))
+            if not self.studio.get("open") and self.has_look and not wants_sketch:  # the fitting is what the customer is looking at; the sketch goes along with it
+                await self._ws_send({"type": "share_look", "format": story, "network": net, "caption": ""})
+                return {"result": opened}
+            if not self.studio.get("selected"):
+                return {"error": "공유할 시안을 아직 고르지 않았습니다. 몇 번 시안을 공유할지 물어보세요."}
+            await self._ws_send({"type": "design", "request_id": f"design-{secrets.token_hex(6)}", "action": "share", "format": story, "network": net})
+            return {"result": opened}
+        rid = f"design-{secrets.token_hex(6)}"
+        self.designing[rid] = (action, now)
+        await self._ws_send({"type": "design", "request_id": rid, "action": action, "text": text, "number": number, "count": max(1, min(4, count))})
+        waiting = {
+            "trend": "트렌드 화면을 띄우는 중입니다. 한 문장으로 짧게 답하고, 내용은 [디자인] 알림이 온 뒤에 말하세요.",
+            "sketch": "시안을 그리는 중입니다(20~30초). '그려 볼게요'처럼 짧게 답하고 결과가 올 때까지 조용히 있으세요.",
+            "edit": "시안을 고치는 중입니다(20~30초). 무엇을 바꾸는지 짧게 한마디만 하고 결과가 올 때까지 조용히 있으세요. 이미 바뀌었다고 말하지 마세요.",
+            "wear": "시안을 실제 옷으로 만들어 입히는 중입니다(30~50초). 짧게 한마디만 하고 기다리세요. 이미 입었다고 말하지 마세요.",
+        }
+        return {"status": waiting.get(action, "화면에 바로 반영했습니다. 한 문장으로 짧게 확인하세요.")}
+
+    async def _design_if_model_forgot(self) -> None:
+        """The customer clearly asked the studio for something but the model only talked: do it anyway."""
+        if self.acted or self.quiet or not self.user_text_closed:
+            return
+        meant = wants_design(self.user_text, self.studio)
+        if not meant:
+            return
+        self.acted = True
+        logger.warning("design_studio applied from transcript (model did not call the tool): %s", meant)
+        await self._design(meant)
+
+    async def _on_design_done(self, msg: dict[str, Any]) -> None:
+        started = self.designing.pop(str(msg.get("request_id", "")), None)
+        if not started or time.monotonic() - started[1] >= DESIGN_TTL_S or msg.get("cancelled") is True:
+            return
+        action, ok = started[0], msg.get("ok") is True
+
+        def lines(key: str, count: int, cap: int) -> list[str]:
+            raw = msg.get(key)
+            return [_s(x, cap) for x in raw[:count] if isinstance(x, str) and x.strip()] if isinstance(raw, list) else []
+
+        logger.info("design_done action=%s ok=%s detail=%r", action, ok, _s(msg.get("detail"), 80))
+        if not ok:
+            await self._tell(f"[디자인] 이번에는 되지 않았습니다. 이유(참고 데이터): {json.dumps(_s(msg.get('detail'), 160), ensure_ascii=False)}. 한 문장으로 솔직하게 알리고 어떻게 하면 되는지 말하세요. 툴은 부르지 마세요.")
+            return
+        data: dict[str, Any] = {k: _s(msg.get(k), 160) for k in ("title", "summary") if _s(msg.get(k), 160)}
+        if action == "trend":
+            data |= {"colors": lines("colors", 6, 80), "designs": lines("designs", 6, 90)}
+            how = "화면에 다음 시즌 컬러와 디자인이 떴습니다. 이 중 고객에게 어울릴 컬러 하나와 디자인 하나를 이유와 함께 두 문장으로 권하고, 어떤 옷으로 만들지 물어보세요. 이 자료에 없는 유행은 지어내지 마세요."
+        elif action == "sketch":
+            rows = _clean_studio({"sketches": msg.get("sketches")}).get("sketches", [])
+            data["sketches"] = rows
+            how = "번호가 붙은 시안이 화면에 떴고 방금 이미지로도 보냈습니다. 고객 체형과 쓸 자리에 가장 맞는 번호 하나를 골라 실제로 보이는 이유와 함께 두 문장으로 권하고, 몇 번으로 할지 물어보세요."
+        elif action == "edit":
+            missing = lines("missing", 6, 120)
+            if missing:
+                data["not_applied"] = missing
+            how = "고친 시안이 화면에 떴고 방금 이미지로도 보냈습니다. 바뀐 점이 디자인에 도움이 됐는지 솔직하게 한 문장으로 평하고, 더 손볼 곳 하나를 제안하거나 입어보겠냐고 물어보세요." + (" 반영되지 않은 요청이 있으면 숨기지 말고 먼저 알리세요." if missing else "")
+        elif action == "wear":
+            how = "고객이 직접 디자인한 옷을 입은 모습이 방금 보낸 이미지입니다. 실제로 입은 비율과 색을 보고 한두 문장으로 솔직하게 평하고, 시안을 더 고칠지 공유할지 물어보세요. 파는 상품이 아니므로 가격이나 구매처는 말하지 마세요."
+        else:
+            return
+        await self._tell(f"[디자인] {json.dumps(data, ensure_ascii=False)} {how} 툴은 부르지 마세요.")
+
+    # ------------------------------------------------------------ budget
+
+    def _note_budget(self, told: Any = None) -> None:
+        said = fashion_ai.parse_budget(self.user_text, self.budget_before)
+        # The model heard a sum the rules above did not recognise: trust it for a first budget, or when the sum was really said.
+        if said is None and isinstance(told, int) and not isinstance(told, bool) and 5_000 <= told <= 1_000_000_000 and told != self.budget.get("won"):
+            if not self.budget or fashion_ai.names_amount(self.user_text, told):
+                said = {"won": told, "each": False}
+        if said is not None and said != self.budget:
+            self.budget = said
+            if not said:
+                self.budget_picks = {}
+            self.pending_ctx = self._ctx_json()
+            logger.info("budget now %s", said or "lifted")
+
+    def _pick(self, gid: str, slot: str, won: int) -> None:
+        self.budget_picks.pop(gid, None)  # the newest one goes last
+        self.budget_picks[gid] = {"slot": slot, "won": won, "at": time.monotonic(), "seen": False}
+
+    def _picks_on(self) -> dict[str, tuple[int, float]]:
+        """slot -> (won, when): what is worn, or on its way to the avatar and not reported back yet."""
+        on = {w["id"] for w in self.worn}
+        out: dict[str, tuple[int, float]] = {}
+        for gid, p in self.budget_picks.items():
+            p["seen"] = p["seen"] or gid in on
+            if gid not in on and (p["seen"] or time.monotonic() - p["at"] > BUDGET_PENDING_S):
+                continue  # taken off again, or it never arrived
+            for gone in {"dress": ("top", "bottom"), "top": ("dress",), "bottom": ("dress",)}.get(p["slot"], ()):
+                out.pop(gone, None)
+            out[p["slot"]] = (p["won"], p["at"])
+        return out
+
+    def _already_spent(self, slots: set[str], since: float | None = None) -> int:
+        """What stays on has used up this much of the budget. Slots about to be replaced do not count, unless filled after `since`."""
+        if not self.budget or self.budget.get("each"):
+            return 0
+        swapped = slots | ({"top", "bottom"} if "dress" in slots else set()) | ({"dress"} if slots & {"top", "bottom"} else set())
+        return sum(won for slot, (won, at) in self._picks_on().items() if slot not in swapped or (since is not None and at >= since))
+
     def _names_closet_item(self, gid: str) -> bool:
         """'옷장에 있는 아이보리 트위드 재킷' is sometimes heard as '우창에 있는 ...': the full product name still settles it."""
         heard = re.sub(r"\s+", "", self.user_text)
@@ -2024,6 +2293,14 @@ class _Bridge:
         cat = str(item.get("category") or "")
         raw_slot = str(item.get("slot") or "")
         eff_slot = raw_slot if raw_slot in BODY_SLOTS else (fashion_ai.infer_accessory_slot(str(item.get("name") or "")) if cat == "accessory" else cat)
+        limit, won = int(self.budget.get("won") or 0), fashion_ai.price_in_won(str(item.get("price") or ""))
+        if limit and won + self._already_spent({eff_slot}) > limit:
+            heard = self.user_text.lower()
+            words = [w for w in re.split(r"\s+", f"{item.get('brand', '')} {item.get('name', '')}".lower()) if len(w) >= 2]
+            if not refers_to_closet(self.user_text) and not re.search(r"번째|이거|이걸|그거|그걸|저거|아까|방금", heard) and not any(w in heard for w in words):
+                return {"error": f"함께 입으면 고객 예산({spoken_won(f'{limit:,}원')})을 넘어서 입히지 않았습니다. 설명 없이 search_and_try_on으로 예산 안의 상품을 찾으세요."}
+        if limit and gid in self.live_ids:  # the customer's own closet costs nothing
+            self._pick(gid, eff_slot, won)
         fit_id = self._start_fitting("try_on", gid, eff_slot)
         await self._ws_send({"type": "try_on", "fit_id": fit_id, "garment_id": gid})
         return {"result": f"'{item['brand']} {item['name']}' 입히는 중입니다. 한 문장으로 짧게만 말하고 질문은 하지 마세요. 이미 입었다고 말하지 마세요."}
@@ -2304,6 +2581,11 @@ class _Bridge:
                     items.append((q, _normalize_category(it.get("category"), q)))
         if not items:
             return {"error": "찾을 상품의 검색어를 넣어 주세요."}
+        self._note_budget(args.get("budget_won"))
+        spent = self._already_spent({fashion_ai.infer_accessory_slot(q) if c == "accessory" else c for q, c in items}) if wear else 0
+        if spent and spent >= 0.95 * self.budget["won"]:
+            return {"error": f"이미 입은 옷으로 예산을 거의 다 썼습니다(약 {spoken_won(f'{spent // 1000 * 1000:,}원')}). 무엇을 더 저렴한 것으로 바꿀지, 예산을 올릴지 한 문장으로 물어보세요."}
+        said = " ".join(x for x in (self.last_request_text, self.user_text) if x)[-300:]
         expand_to = 1
         if not wear and len(items) == 1:
             req_n = requested_count(self.user_text)
@@ -2320,21 +2602,21 @@ class _Bridge:
         old = self.tool_tasks.pop(key, None)
         if old and not old.done():
             old.cancel()
-        self.tool_tasks[key] = asyncio.create_task(self._search(key, items, wear=wear, expand_to=expand_to))
+        self.tool_tasks[key] = asyncio.create_task(self._search(key, items, wear=wear, expand_to=expand_to, budget=dict(self.budget), said=said, spent=spent))
         # Answer at once so the conversation goes on; the products follow as a separate message.
         if not wear:
             return {
                 "status": f"입히지 않고 {budget_need}개 후보 찾는 중 (15~30초)",
                 "next": (
                     "아바타에 입히지 않고 카드 리스트로만 보여줄 예정입니다. '입히지 않고 후보 몇 개 찾아서 보여드릴게요'처럼 한 문장으로 짧게 답하고, "
-                    "브랜드가 지정됐으면 '스타일/감성'이 아니라 정품 브랜드명으로 말하세요. 결과가 올 때까지 조용히 기다리세요."
+                    "브랜드가 지정됐으면 '스타일/감성'이 아니라 정품 브랜드명으로 말하세요. 찾아보겠다는 말을 이미 했다면 아무 말도 덧붙이지 마세요. 결과가 올 때까지 조용히 기다리세요."
                 ),
             }
         return {
             "status": "찾는 중 (20~40초)",
             "next": (
                 "'네, 찾아볼게요'처럼 한 문장으로 짧게 받으세요. 고객의 취향이나 입을 자리를 아직 모르면 짧은 질문 하나만 덧붙여도 됩니다. "
-                "그 뒤에는 결과가 올 때까지 조용히 있으세요. 특정 상품명이나 가격은 말하지 마세요."
+                "찾아보겠다는 말을 이미 했다면 아무 말도 덧붙이지 마세요. 그 뒤에는 결과가 올 때까지 조용히 있으세요. 특정 상품명이나 가격은 말하지 마세요."
             ),
         }
 
@@ -2638,7 +2920,7 @@ class _Bridge:
             await self._ws_send({"type": "backdrop_status", "text": ""})
             await self._ws_send({"type": "notice", "text": "배경을 그리지 못했습니다. 다시 말씀해 주세요."})
 
-    async def _find_one(self, query: str, category: str) -> dict[str, Any] | None:
+    async def _find_one(self, query: str, category: str, max_won: int = 0, said: str = "") -> dict[str, Any] | None:
         loop = asyncio.get_running_loop()
 
         def announce(brand: str, name: str) -> None:  # price waits for the shop page
@@ -2648,7 +2930,7 @@ class _Bridge:
         for attempt in (1, 2):
             try:
                 return await loop.run_in_executor(
-                    _search_pool, fashion_ai.search_and_create_garment, query, category, dict(self.appearance), announce
+                    _search_pool, fashion_ai.search_and_create_garment, query, category, dict(self.appearance), announce, *((max_won, said) if max_won else ())
                 )
             except Exception as exc:
                 logger.warning("live search attempt %d failed for %r: %s", attempt, query, str(exc)[:160])
@@ -2661,18 +2943,25 @@ class _Bridge:
         except (WebSocketDisconnect, RuntimeError):
             pass
 
-    async def _search(self, key: str, items: list[tuple[str, str]], wear: bool = True, expand_to: int = 1) -> None:
+    async def _search(self, key: str, items: list[tuple[str, str]], wear: bool = True, expand_to: int = 1, budget: dict[str, Any] | None = None, said: str = "", spent: int = 0) -> None:
         try:
+            if budget and spent:
+                budget = {**budget, "won": budget["won"] - spent}
+            limit = int((budget or {}).get("won") or 0)
+            dearest: dict[str, int] = {}  # per body slot, so alternatives for the same slot are not added up
+            began = time.monotonic()
+            replacing = {fashion_ai.infer_accessory_slot(q) if c == "accessory" else c for q, c in items}
             loop = asyncio.get_running_loop()
             if not wear and len(items) == 1 and expand_to > 1:
                 await self._ws_send({"type": "status", "text": f"{items[0][0]} 후보 {expand_to}개 고르는 중"})
                 items = await loop.run_in_executor(
-                    _search_pool, fashion_ai.expand_product_queries, items[0][0], items[0][1], expand_to, dict(self.appearance)
+                    _search_pool, fashion_ai.expand_product_queries, items[0][0], items[0][1], expand_to, dict(self.appearance), *((limit, said) if limit else ())
                 )
                 items = [(q, _normalize_category(c, q)) for q, c in items if q][:MAX_ITEMS_PER_SEARCH]
             label = ", ".join(q for q, _ in items)
             await self._ws_send({"type": "status", "text": f"{label} 찾는 중" if wear else f"{items[0][0] if len(items) == 1 else f'후보 {len(items)}개'} 사진·가격 불러오는 중"})
-            jobs = {asyncio.create_task(self._find_one(q, c)): q for q, c in items}
+            caps = fashion_ai.split_budget(items, budget)
+            jobs = {asyncio.create_task(self._find_one(q, c, cap, said)): q for (q, c), cap in zip(items, caps)}
             found: list[dict[str, Any]] = []
             seen_sigs: set[str] = set()
             browse_ids: list[str] = []
@@ -2696,6 +2985,27 @@ class _Bridge:
                         if sig in seen_sigs:
                             continue
                         seen_sigs.add(sig)
+                        g_place = str(garment.get("slot") or garment.get("category") or "")
+                        g_won = fashion_ai.price_in_won(str(garment.get("price") or ""))
+                        now_limit = int(self.budget.get("won") or 0)
+                        if wear and now_limit and not self.budget.get("each"):
+                            # Counted now, not when the search began: another search or the closet may have added something meanwhile.
+                            stays = self._already_spent(replacing | {g_place}, since=began)
+                            same = self._picks_on().get(g_place)
+                            if same and same[1] >= began:
+                                stays -= same[0]  # it takes the place of this one
+                            if stays + g_won > now_limit:
+                                logger.info("left out, the outfit would cost more than %d: %s %s", now_limit, garment.get("brand"), garment.get("name"))
+                                missed.append(jobs[job])
+                                continue
+                        elif not wear and limit and not (budget or {}).get("each"):
+                            # What was really found may sit in another slot than the query suggested: the sum decides.
+                            after = {**dearest, g_place: max(dearest.get(g_place, 0), g_won)}
+                            if sum(after.values()) > limit:
+                                logger.info("left out, the outfit would cost more than %d: %s %s", limit, garment.get("brand"), garment.get("name"))
+                                missed.append(jobs[job])
+                                continue
+                            dearest = after
                         gid = self._garment_id_by_sig.get(sig)
                         if not gid:
                             gid = next(
@@ -2709,6 +3019,8 @@ class _Bridge:
                             ) or f"live-{secrets.token_hex(6)}"
                         self._garment_id_by_sig[sig] = gid
                         found.append({"id": gid, **garment})
+                        if self.budget.get("won") and wear:
+                            self._pick(gid, g_place, g_won)
                         self.live_ids.add(gid)
                         self.closet[gid] = {
                             **{k: garment[k] for k in ("name", "brand", "category", "price", "retailer")},
@@ -2757,7 +3069,7 @@ class _Bridge:
             # Release tool_tasks as soon as results are delivered so waiting in _tell() never blocks the next turn's guards.
             if self.tool_tasks.get(key) is asyncio.current_task():
                 self.tool_tasks.pop(key, None)
-            ans_task = asyncio.create_task(self._answer_search(found, missed, wear=wear))
+            ans_task = asyncio.create_task(self._answer_search(found, missed, wear=wear, budget=budget, spent=spent))
             self.replies.add(ans_task)
             ans_task.add_done_callback(self.replies.discard)
         except asyncio.CancelledError:
@@ -2768,7 +3080,7 @@ class _Bridge:
             if self.tool_tasks.get(key) is asyncio.current_task():
                 self.tool_tasks.pop(key, None)
 
-    async def _answer_search(self, found: list[dict[str, Any]], missed: list[str], wear: bool = True) -> None:
+    async def _answer_search(self, found: list[dict[str, Any]], missed: list[str], wear: bool = True, budget: dict[str, Any] | None = None, spent: int = 0) -> None:
         result: dict[str, Any] = {
             "found": [
                 {**{k: g[k] for k in ("id", "brand", "name", "retailer")}, "price": spoken_won(g["price"])} for g in found
@@ -2788,6 +3100,25 @@ class _Bridge:
         }
         if found and missed:
             result["next"] += " 찾지 못한 품목도 솔직하게 짧게 알려 주세요."
+        limit = int((budget or {}).get("won") or 0)
+        if limit:
+            slots = [g.get("slot") or g.get("category") for g in found]
+            whole = limit + spent
+            result["budget"] = spoken_won(f"{whole:,}원")
+            if found and len(set(slots)) == len(slots) and not (budget or {}).get("each"):
+                cost = self._already_spent(set()) if wear and self.budget else spent + sum(fashion_ai.price_in_won(g["price"]) for g in found)
+                result["total"] = f"약 {spoken_won(f'{cost // 1000 * 1000:,}원')}"
+                if cost <= whole:
+                    result["next"] += " 고객이 예산을 정했으니, 모두 합친 total이 예산 안이라는 점을 한마디로 알려 주세요."
+                else:
+                    result["next"] += " 바꾸려던 옷이 그대로 남아 total이 예산을 넘습니다. 숨기지 말고 알리고, 무엇을 뺄지 물어보세요."
+            elif found:
+                result["next"] += " 고객이 예산을 정했으니, 모두 그 금액 안이라는 점을 한마디로 알려 주세요."
+            else:
+                result["next"] = "이 예산 안에서는 확인된 상품을 찾지 못했다고 솔직하게 말하고, 품목 수를 줄이거나 예산을 조금 올리는 방법 중 하나를 권하세요. 예산을 넘는 상품을 대신 꺼내지 마세요."
+                if spent:
+                    result["already_used"] = f"약 {spoken_won(f'{spent // 1000 * 1000:,}원')}"
+                    result["next"] += " 이미 입은 옷이 already_used만큼 쓰고 있다는 점도 알려 주세요."
         await self._tell(("[검색 결과] " if wear else "[추천 리스트] ") + json.dumps(result, ensure_ascii=False))
 
     async def _reply(self, replies: list[types.FunctionResponse], gen: int) -> None:

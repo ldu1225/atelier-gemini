@@ -8,7 +8,7 @@ Google Cloud 기반 2K 멀티 레이어 AI 가상 피팅 및 실시간 음성·�
 
 Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · Gemini Helium · Gemini Embedding 2 · Cloud Run
 
-[![Version](https://img.shields.io/badge/version-v14.0.0-18181B?style=flat-square)](backend/main.py)
+[![Version](https://img.shields.io/badge/version-v15.0.0-18181B?style=flat-square)](backend/main.py)
 [![License](https://img.shields.io/badge/license-Apache%202.0-18181B?style=flat-square)](LICENSE)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13-18181B?style=flat-square&logo=python&logoColor=white)](#8-빠른-시작-로컬-실행)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-18181B?style=flat-square&logo=fastapi&logoColor=white)](#6-api-및-websocket-레퍼런스)
@@ -70,9 +70,11 @@ Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · 
 | Fail-Closed Visual QA 게이트 | 합성 결과를 사용자에게 노출하기 전 `Gemini Helium`이 누락 아이템, 미착용 슬롯 환각(코트·선글라스·모자·가방·스카프), 착용 위치 오류, 발 잘림(`box[3] > 0.985`)을 검사하고 자동 보정 재시도 |
 | 360° 턴테이블 및 모션 포즈 | 기본 캐릭터 72프레임 스핀과 피팅 결과 8방향 회전(`0°~315°`) 및 3종 포즈(`pose_walk`, `pose_side`, `pose_back_glance`) 지원. 각도 생성 실패 시 결함 프레임을 절대 노출하지 않음 |
 | 전신 마네킹(디지털 트윈) | 정면 1장(또는 좌·우 35° 추가, 최대 3장)에서 **얼굴·목선만 크롭**해 기존 일상복 유입을 차단하고, 흰 티셔츠·중청 데님·화이트 스니커즈 차림의 전신 마네킹과 외형 프로필(피부톤·퍼스널컬러·헤어·체형) 생성 |
-| 실시간 라이브 스타일리스트 | `Gemini Live 1` 양방향 오디오/비디오 WebSocket 브리지. 9개 툴 호출, 세션 자동 재개(Resumption), 60초 브라우저 재접속 유예, 한국어 가격 한글 읽기(`spoken_won`), 말 끊김 방지 RMS 발화 감지 |
+| 실시간 라이브 스타일리스트 | `Gemini Live 1` 양방향 오디오/비디오 WebSocket 브리지. 13개 툴 호출, 세션 자동 재개(Resumption), 60초 브라우저 재접속 유예, 한국어 가격 한글 읽기(`spoken_won`), 말 끊김 방지 RMS 발화 감지 |
 | 하이브리드 패션 지식 RAG | Google 검색으로 검증한 87개 주제 · 174개 전문가 메모를 `Gemini Embedding 2`(768차원) 벡터와 2-gram 어휘 점수로 결합 검색 (필요 시 최신 패션 뉴스 병렬 검색) |
 | 실시간 트렌드 → 옷장 | `Google Search` 그라운딩으로 최신 트렌드를 분석하고, 실제 브랜드·단일 가격·공식 판매처(병행수입·오픈마켓 제외)와 스튜디오 팩샷 4종을 병렬 생성해 즉시 착용 |
+| 디자인 스튜디오 | 검색으로 확인한 다음 시즌 컬러·디자인을 고르거나 내 시안을 올리면 `Nano Banana 3`가 시안을 최대 4장 그립니다. 고른 시안 위에 팔레트로 그리고, 자리마다 코멘트를 달고, 말로도 고친 뒤 실제 옷으로 만들어 입고 공유합니다. |
+| 예산 지키기 | 고객이 예산을 말하면 품목별 상한으로 나눠 검색하고, 가격을 확인할 수 없거나 상한을 넘는 상품은 화면에 올리기 전에 거절하고 다시 찾습니다. |
 | 멀티 채널 상품 가져오기 | 이미지 업로드·클립보드 붙여넣기·드래그 앤 드롭·상품 URL·키워드 검색·**Chrome Extension MV3** 우클릭/화면 캡처 지원. 크롤링이 차단된 럭셔리 몰 URL은 Google Search 그라운딩으로 자동 해소 |
 | 아이템별 AI 사이즈 추천 | 성별·키·몸무게·선호 핏·외형 분석과 브랜드 특성을 바탕으로 전체 착장 요약 및 아이템별 1:1 사이즈(인치/KR/EU/FR/IT/mm) 제안 |
 | 실시간 날씨 및 배경 전환 | Open-Meteo 기반 서울 강남 실시간 날씨(15분 TTL 캐시)와 기온별 스타일링 팁 제공. 5종 내장 배경(`terrace`, `lake`, `pearl`, `skyline`, `pink`) 및 음성으로 원하는 장소 배경 즉석 생성 |
@@ -315,11 +317,13 @@ sequenceDiagram
     B-->>U: ready + backlog 즉시 플러시
 ```
 
-#### 등록된 9개 Live 툴
+#### 등록된 13개 Live 툴
 
 | 툴 이름 | 역할 | 제한 / 가드 |
 |---|---|---|
 | `search_and_try_on` | 웹에서 실제 판매 상품을 검색해 즉시 착용 | 1회 최대 4개, 세션당 최대 40개, 75초 타임아웃 |
+| `browse_items` | 입히지 않고 후보 상품 카드만 표시 | 1회 최대 4개, 착용 요청이 없으면 아바타를 바꾸지 않음 |
+| `adjust_wearing` | 가방 손 위치, 단추, 소매 등 착용 방식 변경 | 허용된 부위·방식만 적용, 결과 확인 후 완료로 보고 |
 | `take_off` | 지정 슬롯(또는 `all`) 아이템 벗기기 | 모델이 툴 호출을 누락해도 `wants_take_off` 정규식 가드가 턴 종료 시 1회 자동 실행 |
 | `wear_from_closet` | 사용자가 옷장·이전 옷을 직접 언급했을 때만 착용 | 사용자가 명시하지 않은 옷장 대체 호출은 자동 거절 |
 | `show_item_info` | 채팅창에 사진·가격·추천 사이즈·구매 링크 카드 표시 | 모델이 누락해도 `wants_item_info` 가드가 발화 시작/턴 종료 시 자동 표시 |
@@ -328,6 +332,8 @@ sequenceDiagram
 | `change_background` | 내장 5종/`random`/`custom` 장소 배경 변경 | 5초 중복 호출 디바운스, 커스텀 배경 세션당 최대 12회 |
 | `save_look` | 현재 착장을 브라우저 `'내 룩'`에 저장 | 명시적 요청 시에만 호출 |
 | `share_look` | SNS 공유 창 열기 (`feed`/`story`, `instagram`/`threads`/`x`, `caption`) | 현재 착장이 없으면 에러 반환, 자동 게시 불가 명시 |
+| `email_look` | 착장·추천 목록을 이메일 작성 창으로 전달 | 메일 서버가 없으면 작성 창만 열고 발송됐다고 말하지 않음 |
+| `design_studio` | 디자인 스튜디오 조작 (`trend`, `sketch`, `pick`, `edit`, `previous`, `wear`, `share`) | 진행 중인 작업과 겹치면 거절, 모델이 누락해도 `wants_design` 가드가 턴 종료 시 1회 실행 |
 
 - **발화 안정화 설계**: 한국어 화자가 조사 뒤 잠시 멈추는 특성을 반영해 `END_SENSITIVITY_LOW`, `prefix_padding_ms=300`, `silence_duration_ms=1500`을 적용했습니다. 상태 동기화(`context`)는 턴 도중 말을 끊지 않도록 유휴 시점에만 `_flush_ctx()`로 전송합니다.
 - **세션 복구**: Gemini가 발급한 resumption handle은 서버 메모리에 2시간 TTL(최대 500건)로 보관하며, `context_window_compression`(sliding window)을 활성화했습니다.
@@ -437,7 +443,7 @@ flowchart TD
 | 메서드 | 경로 | Rate Limit | 설명 |
 |---|---|---:|---|
 | `GET` | `/` | - | 메인 SPA HTML (`frontend/index.html`) |
-| `GET` | `/api/health` | - | 서비스 버전(`14.0.0`), 활성 모델(`image`, `motion`, `text`, `live`), 기능 플래그 반환 |
+| `GET` | `/api/health` | - | 서비스 버전(`15.0.0`), 활성 모델(`image`, `motion`, `text`, `live`), 기능 플래그 반환 |
 | `GET` | `/api/weather` | 적용 | 서울 강남 실시간 날씨 및 스타일링 팁 (Open-Meteo, 15분 캐시) |
 | `GET` | `/api/catalog` | - | 샘플 모델 6종(`model_host`·`model_muse` 포함), 의류 39종, 사전 렌더링 3벌 추천 코디 `presets` 6종, `motion`, `extension_origin`, `public_app_url`, `has_mobile_qr` |
 | `POST` | `/api/person` | 적용 | 원본 사진 분석 및 투명 누끼 생성 (`multipart/form-data`) |
@@ -451,6 +457,9 @@ flowchart TD
 | `POST` | `/api/size-recommend` | 적용 | 전체 착장 요약 및 아이템별 1:1 사이즈 추천 |
 | `GET` | `/api/trends?q=` | 적용 | 트렌드 검색 (1시간 LRU 캐시, 최대 16건) |
 | `POST` | `/api/trends/ask` | 적용 | 외형·선호 브랜드/컬러를 반영한 맞춤 트렌드 분석 + 팩샷 4종 |
+| `POST` | `/api/design/board` · `/element` | 적용 | 다음 시즌 컬러 6종·디자인 6종 보드(출처 포함)와 요소별 그림. 기본 보드만 주 단위로 캐시 |
+| `POST` | `/api/design/concepts` · `/sketch` · `/read` | 적용 | 요청·선택 트렌드·올린 시안으로 방향 설정, 시안 1장 그리기, 올린 시안 읽기 |
+| `POST` | `/api/design/revise` · `/garment` | 적용 | 그린 표시·번호 코멘트·말을 반영해 다시 그리기(Helium 확인, 1회 재시도), 시안의 옷 한 벌을 상품 컷과 누끼로 제작 |
 | `GET` | `/extension.zip` | - | `extension/` 폴더를 ZIP으로 패키징 (`PUBLIC_APP_URL` 설정 시 `panel.js`에 자동 주입) |
 | `GET` | `/manifest.webmanifest` | - | PWA 매니페스트 |
 | `GET` | `/favicon.ico` | - | 파비콘 |
@@ -484,8 +493,9 @@ atelier-gemini/
 │   │   └── fashion_knowledge.npy   # 174×768 float16 정규화 임베딩 벡터
 │   └── services/
 │       ├── auth.py                 # Vertex AI(ADC/gcloud) 및 Gemini API 키(env/Secret Manager) 인증
+│       ├── design_studio.py        # 트렌드 보드, 시안, 수정, 시안 → 옷
 │       ├── fashion_ai.py           # 마네킹, 피팅, Visual QA, 360°, 사이즈, 트렌드, 검색, 배경 생성
-│       ├── live_bridge.py          # Gemini Live 1 WebSocket 브리지, 세션 재개, 9개 툴, 의도 가드
+│       ├── live_bridge.py          # Gemini Live 1 WebSocket 브리지, 세션 재개, 13개 툴, 의도 가드
 │       ├── fashion_knowledge.py    # 하이브리드 RAG 검색 (임베딩 + 2-gram + 성별 보정)
 │       ├── imaging.py              # 이미지 검증, 격리 ProcessPool rembg, 엣지 색 정화
 │       ├── web_fetch.py            # SSRF 방어 + DNS IP 피닝 HTTPS 페처, JSON-LD/OG 파싱
@@ -500,6 +510,7 @@ atelier-gemini/
 │   │   ├── app.js                  # 상태 관리, IndexedDB, 360° 드래그, 위저드, UI 컨트롤러
 │   │   ├── live.js                 # LiveStylist WebSocket 클라이언트, 재접속, 마이크/카메라, RMS 미터
 │   │   ├── mic-worklet.js          # 오디오 스레드 16 kHz 모노 PCM 리샘플러 (80 ms)
+│   │   ├── studio.js               # 디자인 스튜디오 화면(그리기·코멘트·버전)
 │   │   └── share.js                # Canvas 기반 SNS 4:5 / 9:16 공유 이미지 생성기
 │   └── assets/
 │       ├── models/                 # 샘플 모델 5종 (기본 캐릭터 1 + 여성 모델 4)
@@ -690,6 +701,9 @@ gcloud run services update "${SERVICE}" \
 ```bash
 # 의도 가드, 가격 정규화, 한글 가격 읽기, 세션 재개, 브리지 재접속, 백로그 검증
 .venv/bin/python tests/test_live_bridge_offline.py
+
+# 예산 해석·초과 상품 거절, 디자인 스튜디오 의도·수정·API 검증
+.venv/bin/python tests/test_studio_offline.py
 ```
 
 ### 브라우저 UI 테스트 (Playwright)

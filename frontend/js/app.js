@@ -430,7 +430,12 @@
   }
   // Only a price read from the shop's own page is presented as is.
   const sellerLine = (g) => [g.retailer, g.price && !g.price_checked ? "참고 가격" : ""].filter(Boolean).join(" · ");
+  // A garment the customer designed has no shop; its button leads back to the drawing board.
   const buyButton = (g, cls = "btn sm") => {
+    if (g.designKey) {
+      if (!Studio || !Studio.designOf(g.designKey)) return null;
+      return el("button", { type: "button", class: cls, on: { click: () => { if ($("detail-sheet").open) $("detail-sheet").close(); Studio.reopen(g.designKey); } } }, "시안 수정");
+    }
     const { url, label } = buyLink(g);
     return el("a", { class: cls, href: url, target: "_blank", rel: "noopener noreferrer" }, label);
   };
@@ -813,6 +818,7 @@
   /* ---------- living avatar: the still hands over to filmed clips of the same outfit ---------- */
 
   const Motion = window.AtelierMotion;
+  const Studio = window.AtelierStudio || null;
   const GREET_MODELS = new Set(["model_host", "model_muse"]);
   const GREET_VER = "1";
   let motionOn = false;
@@ -1483,7 +1489,7 @@
       items: activeItems.map((g) => ({
         name: g.name,
         category: g.category,
-        brand: g.brand || "",
+        brand: g.designKey ? "" : g.brand || "",
         price: g.price || "",
         page: g.page || "",
       })),
@@ -1715,7 +1721,7 @@
     }
     return result;
   }
-  const PRIVATE_KEY_RE = /(?:^|[:|+])(?:me|live|imp|mine|search|trend)-/;
+  const PRIVATE_KEY_RE = /(?:^|[:|+])(?:me|live|imp|mine|search|trend|design)-/;
   async function clearPrivateLooks() {
     for (const k of [...rendered.keys()]) {
       if (PRIVATE_KEY_RE.test(String(k))) rendered.delete(k);
@@ -1799,6 +1805,7 @@
   }
 
   async function dress(outfit, added) {
+    if (Studio) Studio.close(); // whatever changes on the avatar has to be seen
     abortStaleHologram();
     if (tryonAbort) {
       tryonAbort.abort();
@@ -1978,6 +1985,7 @@
     $("compare").textContent = state.comparing ? "입은 모습" : "원래 모습";
     $("save").hidden = !state.look || state.busy;
     $("share").hidden = !state.look || state.busy;
+    $("edit-design").hidden = state.busy || !wornDesign();
     document.body.classList.toggle("empty-dock", !active.length && !state.busy);
     if (live) live.player.emitState();
     else syncPoseBar("", new Set(), new Set());
@@ -2313,6 +2321,12 @@
     document.addEventListener("paste", (e) => {
       if ($("photo-sheet").open) return;
       const file = [...e.clipboardData.files].find((f) => f.type.startsWith("image/"));
+      if (Studio && Studio.isOpen()) {
+        if (!file || document.querySelector("dialog[open]")) return;
+        e.preventDefault();
+        Studio.upload(file);
+        return;
+      }
       if (file) {
         e.preventDefault();
         importImage(file);
@@ -2335,6 +2349,10 @@
       const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/"));
       if (files.length && $("photo-sheet").open) {
         buildFromFileList(files);
+        return;
+      }
+      if (Studio && Studio.isOpen()) {
+        if (files.length) Studio.upload(files[0]);
         return;
       }
       if (files.length) return importImage(files[0]);
@@ -2919,6 +2937,7 @@
           page: safeHttpUrl(page),
         })),
         sizeRec: rec || null,
+        sketch: (wornDesign() || {}).image || "",
         profileSnapshot: { ...state.profile },
       };
       state.looks = [lookEntry, ...state.looks].slice(0, 24);
@@ -3140,6 +3159,7 @@
         bannerText ? el("div", { class: "trend-banner" }, bannerText) : null,
         el("p", { class: "trend-lead" }, t.headline),
         el("p", { class: "trend-sum" }, t.summary),
+        Studio ? el("button", { type: "button", class: "btn sm trend-design", on: { click: () => { $("trend-sheet").close(); Studio.open({ stage: "trend", query: q }); } } }, icon("pen"), "이 트렌드로 직접 디자인하기") : null,
         ...rows.map((row, idx) => {
           const closetItem = itemsByIdx[idx] || state.samples.find((s) => s.id === row.garment_id);
           const safeBuy = safeHttpUrl(row.buy_url);
@@ -3183,7 +3203,15 @@
   const ASKS = [
     "오늘 날씨에 맞는 코트 찾아 입혀줘",
     "지금 착장 가격과 사이즈 알려줘",
+    "내년 트렌드로 옷 디자인해 줘",
   ];
+
+  const DESIGN_ASKS = [
+    "내년에 유행할 코트 알려 줘",
+    "벨벳 재킷 시안 그려 줘",
+    "이걸로 입어 볼래",
+  ];
+  const renderAsks = (list) => $("asks").replaceChildren(...list.map((t) => el("button", { type: "button", on: { click: () => ask(t) } }, t)));
 
   function buildLiveMemoryPayload() {
     const lookBagSide = (state.look && state.look.bag_side) || "";
@@ -3235,6 +3263,7 @@
       size_rec: state.sizeRec || {},
       has_look: Boolean(state.look && !state.busy),
       saved_looks: state.looks.slice(0, 5).map(({ items, sizeRec }) => ({ items, sizeRec })),
+      studio: Studio ? Studio.context() : null,
     };
   }
 
@@ -3672,9 +3701,15 @@
   }
 
   async function sendLook() {
-    const view = frontView();
-    if (!stylist || !view) return;
+    if (!stylist) return;
     try {
+      const sheet = Studio ? await Studio.frame() : "";
+      if (sheet) {
+        if (stylist) stylist.send({ type: "video", data: sheet.split(",")[1] });
+        return;
+      }
+      const view = frontView();
+      if (!view) return;
       const img = new Image();
       img.src = view.photo;
       await img.decode();
@@ -3685,6 +3720,64 @@
     } catch {
       // Non-fatal: never block user ask() if preview frame fails to decode
     }
+  }
+
+  /* ---------- the customer's own designs ---------- */
+
+  const wornDesign = () => {
+    const g = state.worn.find((w) => w.visible !== false && w.designKey && Studio && Studio.designOf(w.designKey));
+    return g ? Studio.designOf(g.designKey) : null;
+  };
+  const shareTarget = () => ({ ...state.look, room: roomImage, items: state.worn.filter((g) => g.visible !== false), sketch: (wornDesign() || {}).image || "" });
+
+  /* Puts a finished design on the avatar. Its earlier version leaves the closet, so edits do not pile up. */
+  async function wearDesign(items, sketchId) {
+    const wearable = items.filter(canWear);
+    if (!wearable.length) {
+      toast("신발은 전신 마네킹에서 신어볼 수 있습니다.");
+      return { ok: false, detail: "전신 마네킹이 아니라 입힐 수 없습니다." };
+    }
+    const ids = new Set(items.map((g) => g.id));
+    const old = new Set(state.mine.filter((g) => !ids.has(g.id) && String(g.designKey || "").startsWith(`${sketchId}.`)).map((g) => g.id));
+    state.mine = [...items, ...state.mine.filter((g) => !ids.has(g.id))].slice(0, 48);
+    store("mine", state.mine);
+    state.cat = "all";
+    state.focus = 0;
+    renderCats();
+    renderWardrobe();
+    // A coat from another look would hide the design.
+    const covers = !wearable.some((g) => g.category === "outer") && wearable.some((g) => g.category === "dress" || g.category === "top");
+    const base = state.worn.filter((w) => !old.has(w.id) && !(covers && w.category === "outer"));
+    const same = base.length === state.worn.length && wearable.every((g) => isWorn(g));
+    if (!same || !state.look) await dress(wearable.reduce((outfit, g) => nextOutfit(g, outfit), base), wearable[wearable.length - 1]);
+    if (state.busy || dressInFlight) return { ok: false, cancelled: true, detail: "다른 옷으로 바뀌었습니다." };
+    const on = wearable.every((g) => isWorn(g)) && Boolean(state.look) && state.look.verified !== false;
+    if (on && old.size) {
+      // Only now: if this fitting had failed, the earlier version would have been put back on.
+      state.mine = state.mine.filter((g) => !old.has(g.id));
+      store("mine", state.mine);
+      renderWardrobe();
+      syncLiveContext();
+    }
+    return on ? { ok: true, designs: wearable.map((g) => g.name) } : { ok: false, detail: "옷은 만들었지만 입히지 못했습니다. 옷장에서 다시 입어볼 수 있습니다." };
+  }
+
+  const DESIGN_DOING = { trend: "다음 시즌 트렌드를 찾는 중", sketch: "시안을 그리는 중", edit: "시안에 반영하는 중", wear: "디자인한 옷을 만드는 중" };
+  let designRuns = 0;
+  async function runDesign(m, session) {
+    if (DESIGN_DOING[m.action]) showChatProgress(DESIGN_DOING[m.action]);
+    designRuns++;
+    let result;
+    try {
+      result = Studio ? await Studio.command(m) : { ok: false, detail: "디자인 스튜디오를 열 수 없습니다." };
+    } catch (err) {
+      result = { ok: false, detail: err.message };
+    }
+    designRuns--;
+    if (!designRuns && !state.busy && !liveSearching) clearChatProgress();
+    if (stylist !== session) return;
+    if (!session.camStream) await sendLook();
+    if (stylist === session) session.send({ type: "design_done", request_id: m.request_id, ...result });
   }
 
   // Items from one request are worn together, in a single render.
@@ -3764,8 +3857,8 @@
   const LEAK_CLOSE_RE = new RegExp(`<\\s*/\\s*(?:${LEAK_TAGS}|call(?::[a-z0-9_]+)?)\\s*>`, "gi");
   const LEAK_OPEN_RE = new RegExp(`<\\s*(?:${LEAK_TAGS}|call\\s*:[a-z0-9_]+)\\b[\\s\\S]*$`, "i");
   const LEAK_STUB_RE = /<\s*\/?\s*[a-z_|][a-z0-9_:|.-]*$/i;
-  const LEAK_CALL_RE = /(?:print\s*\(\s*)?(?:default_api\s*\.\s*)?(?:search_and_try_on|browse_items|take_off|wear_from_closet|adjust_wearing|show_item_info|rotate_avatar|fashion_insight|change_background|save_look|share_look|email_look)\s*\([\s\S]*$/i;
-  const LEAK_JSON_RE = /\{\s*"(?:items|query|slots?|style|garment_ids?|scene|angle|arguments|parameters|function_call|tool_name)"[\s\S]*$/i;
+  const LEAK_CALL_RE = /(?:print\s*\(\s*)?(?:default_api\s*\.\s*)?(?:search_and_try_on|browse_items|take_off|wear_from_closet|adjust_wearing|show_item_info|rotate_avatar|fashion_insight|change_background|save_look|share_look|email_look|design_studio)\s*\([\s\S]*$/i;
+  const LEAK_JSON_RE = /\{\s*"(?:action|items|query|slots?|style|garment_ids?|scene|angle|arguments|parameters|function_call|tool_name)"[\s\S]*$/i;
   function stripLeakedMarkup(text) {
     let s = String(text || "");
     for (let i = 0; i < 4; i++) {
@@ -3788,7 +3881,7 @@
   function line(role, text) {
     const prevRaw = lastLine && lastLine.className === role ? lastLine.raw : "";
     const nextRaw = prevRaw + text;
-    const display = inDigits(role === "stylist" ? stripLeakedMarkup(nextRaw) : nextRaw).trim();
+    const display = inDigits(role === "stylist" ? stripLeakedMarkup(nextRaw).replace(/([가-힣][.!?])(?=[가-힣])/g, "$1 ") : nextRaw).trim();
     if (!lastLine || lastLine.className !== role) {
       if (!display && role === "stylist") {
         lastLine = el("p", { class: role, hidden: true });
@@ -3940,10 +4033,12 @@
         if (m.type === "transcript") line(m.role, m.text);
         else if (m.type === "interrupted") {
           lastLine = null;
-          if (!state.busy) clearChatProgress();
+          if (!state.busy && !designRuns) clearChatProgress();
         } else if (m.type === "turn_complete") {
           lastLine = null;
-          if (!liveSearching && !state.busy) clearChatProgress();
+          if (!liveSearching && !state.busy && !designRuns) clearChatProgress();
+        } else if (m.type === "design") {
+          runDesign(m, session);
         } else if (m.type === "adjust_wearing") {
           handleAdjustWearing(m);
         } else if (m.type === "try_on") {
@@ -4151,9 +4246,11 @@
           handleVoiceRotate(m.angle);
         } else if (m.type === "save_look") saveLook();
         else if (m.type === "share_look") {
-          if (state.look && !state.busy) {
+          if (Studio && Studio.isOpen() && Studio.share({ format: m.format, network: m.network, caption: m.caption })) {
+            // The sketch on the board is what the customer is looking at.
+          } else if (state.look && !state.busy) {
             window.AtelierShare.open(
-              { ...state.look, room: roomImage, items: state.worn.filter((g) => g.visible !== false) },
+              shareTarget(),
               { format: m.format, network: m.network, caption: m.caption }
             );
           } else if (state.looks.length) {
@@ -4167,7 +4264,7 @@
           const noteTxt = String(m.note || "").trim();
           if (state.look && !state.busy) {
             window.AtelierShare.emailLook(
-              { ...state.look, room: roomImage, items: state.worn.filter((g) => g.visible !== false) },
+              shareTarget(),
               to,
               noteTxt
             );
@@ -4240,7 +4337,7 @@
     core: [["run", "Cloud Run", "앱 서버. 대화 연결을 지키고 모든 AI 호출을 안전하게 대신합니다"]],
     ai: [
       ["agents", "Gemini Live 1", "듣고 보고 말하는 스타일리스트. 말하는 도중에도 옷을 찾고 입힙니다"],
-      ["vertex", "Nano Banana 3", "내 사진에 옷을 2K 원본 화질로 입히고 배경을 그립니다"],
+      ["vertex", "Nano Banana 3", "내 사진에 옷을 2K 원본 화질로 입히고, 디자인 시안을 그리고 고칩니다"],
       ["ai", "Gemini Omni 1.2 Flash", "입힌 사진 한 장으로 자연스러운 움직임·360° 회전·5종 포즈 영상을 생성합니다"],
       ["vertex", "Gemini 4 Hydrogen · Helium", "상품과 트렌드를 찾고, 입힌 결과에 빠진 것이 없는지 검사합니다"],
       ["ai", "Gemini Embedding 2", "패션 전문 자료실에서 질문과 뜻이 가까운 지식을 찾습니다"],
@@ -4284,7 +4381,7 @@
     $("prev").addEventListener("click", () => spin(-1));
     $("next").addEventListener("click", () => spin(1));
     addEventListener("keydown", (e) => {
-      if (document.querySelector("dialog[open]") || e.target instanceof HTMLInputElement) return;
+      if (document.querySelector("dialog[open]") || e.target instanceof HTMLInputElement || (Studio && Studio.isOpen())) return;
       if (e.key === "ArrowLeft") spin(-1);
       if (e.key === "ArrowRight") spin(1);
     });
@@ -4307,7 +4404,7 @@
     $("save").addEventListener("click", () => saveLook());
     $("share").addEventListener("click", () => {
       if (!state.look || state.busy) return;
-      window.AtelierShare.open({ ...state.look, room: roomImage, items: state.worn.filter((g) => g.visible !== false) });
+      window.AtelierShare.open(shareTarget());
     });
 
     for (const id of ["open-tech", "open-tech-tab"]) $(id).addEventListener("click", () => { renderTech(); $("tech-sheet").showModal(); });
@@ -4421,6 +4518,7 @@
       abortStaleHologram();
       if (Motion && Motion.clearPrivate) Motion.clearPrivate();
       clearPrivateLooks();
+      if (Studio) Studio.clear();
       store("person", { id: state.models[0].id });
       rendered.clear();
       holoCache.clear();
@@ -4435,6 +4533,11 @@
     $("restore-closet").addEventListener("click", restoreHiddenDefaults);
 
     $("open-trends").addEventListener("click", openTrends);
+    if (Studio) {
+      $("open-studio").addEventListener("click", () => Studio.open());
+      $("studio-door").addEventListener("click", () => { $("trend-sheet").close(); Studio.open(); });
+      $("edit-design").addEventListener("click", () => { const d = wornDesign(); if (d) Studio.reopen(d.key); });
+    }
     $("trend-form").addEventListener("submit", (e) => {
       e.preventDefault();
       searchTrends($("trend-input").value);
@@ -4501,11 +4604,40 @@
       if (text) ask(text);
       $("voice-input").value = "";
     });
-    $("asks").replaceChildren(...ASKS.map((t) => el("button", { type: "button", on: { click: () => ask(t) } }, t)));
+    renderAsks(ASKS);
 
     wireSeamless360Drag();
     restartMotionLoop();
     new ResizeObserver(() => { layoutPerson(); placeItems(); startLayersGlide(); }).observe($("stage"));
+  }
+
+  /* The studio lies over the room: the room rests and cannot be reached with the keyboard meanwhile. */
+  function restStage(on) {
+    for (const node of document.body.children) {
+      if (!node.matches("#studio, #voice, dialog, script, svg, #toast, #drop")) node.inert = !on;
+    }
+    if (live) live.player.pause(!on || document.hidden);
+    renderAsks(on ? ASKS : DESIGN_ASKS);
+    $("voice-input").placeholder = on ? "예: 모자 벗겨줘" : "예: 카라를 더 넓게 해 줘";
+    if (!on && document.body.classList.contains("closet-open")) toggleCloset(false);
+  }
+
+  async function shrinkImage(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = el("canvas", { width: Math.max(1, Math.round(img.naturalWidth * scale)), height: Math.max(1, Math.round(img.naturalHeight * scale)) });
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#ffffff"; // a drawing exported with a clear background is meant to be on paper
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      return c.toDataURL("image/jpeg", 0.92);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
 
   (async () => {
@@ -4574,6 +4706,27 @@
     wire();
     wireMobile();
     wireImport();
+    if (Studio) {
+      await Studio.attach({
+        el,
+        icon,
+        toast,
+        store,
+        load,
+        post: postJson,
+        appearance: effectiveAppearance,
+        context: syncLiveContext,
+        frame: sendLook,
+        live: () => Boolean(stylist && !stylist.camStream),
+        voice: () => ($("voice").hidden ? openVoice() : closeVoice()),
+        stage: restStage,
+        safeImage: isSafeRasterDataUrl,
+        safeUrl: safeHttpUrl,
+        shrink: shrinkImage,
+        wear: wearDesign,
+        share: (target, options) => window.AtelierShare.open(target, options),
+      });
+    }
     renderCats();
     renderWardrobe();
     setPerson((saved && (saved.photo ? saved : state.models.find((m) => m.id === saved.id))) || state.models[0], { isInit: true });

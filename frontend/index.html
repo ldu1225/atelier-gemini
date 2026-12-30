@@ -18,6 +18,7 @@
   <script src="/js/live.js" defer></script>
   <script src="/js/share.js" defer></script>
   <script src="/js/motion.js" defer></script>
+  <script src="/js/studio.js" defer></script>
   <script src="/js/app.js" defer></script>
 </head>
 <body class="holo-alive">
@@ -51,6 +52,14 @@
     <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" /><path d="M10.5 18h3" /></symbol>
     <symbol id="i-arch" viewBox="0 0 24 24"><path d="M12 3 3.5 7.5 12 12l8.5-4.5Z" /><path d="M3.5 12 12 16.5l8.5-4.5M3.5 16.5 12 21l8.5-4.5" /></symbol>
     <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5" /><path d="m4 7 8 6 8-6" /></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="m4.5 19.5 1-4L16.300 4.700a1.800 1.800 0 0 1 2.500 0l.5.5a1.800 1.800 0 0 1 0 2.500L8.500 18.500z" /><path d="m14.500 6.500 3 3" /></symbol>
+    <symbol id="i-marker" viewBox="0 0 24 24"><path d="m9 14.500-3 3V20h4.500l1.500-2.500M9 14.500 17 4l4 4-9 9.500z" /></symbol>
+    <symbol id="i-eraser" viewBox="0 0 24 24"><path d="m13 5 6 6-7.500 7.500H8L4.500 15z" /><path d="m9 9 6 6M8 18.500h12" /></symbol>
+    <symbol id="i-dropper" viewBox="0 0 24 24"><path d="m13 7 4 4M12 8l-7 7v4h4l7-7M14 6l1.800-1.800a2.100 2.100 0 0 1 3 0l1 1a2.100 2.100 0 0 1 0 3L18 10" /></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><path d="M5 5.500h14a1.500 1.500 0 0 1 1.500 1.500v8a1.500 1.500 0 0 1-1.500 1.500h-6l-4 3.500v-3.500H5A1.500 1.500 0 0 1 3.500 15V7A1.500 1.500 0 0 1 5 5.500Z" /></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.8h4V7M7 7l.8 12.2h8.4L17 7M10.4 10.5v5.4M13.6 10.5v5.4" /></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.500 5 4.500 9l4 4M4.500 9H14a5.500 5.500 0 0 1 0 11h-3" /></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15.500 5 4 4-4 4M19.500 9H10a5.500 5.500 0 0 0 0 11h3" /></symbol>
   </svg>
 
   <div class="room" aria-hidden="true"></div>
@@ -60,6 +69,7 @@
   <nav class="rail glass" aria-label="메뉴">
     <button type="button" id="open-closet" class="mobile-only" aria-label="옷장"><svg><use href="#i-closet" /></svg><span>옷장</span></button>
     <button type="button" id="open-trends" aria-label="패션 트렌드 탐색"><svg><use href="#i-trend" /></svg><span>트렌드</span></button>
+    <button type="button" id="open-studio" class="desktop-only" aria-label="디자인 스튜디오"><svg><use href="#i-pen" /></svg><span>디자인</span></button>
     <button type="button" id="open-voice" aria-label="라이브 스타일리스트"><span class="spark" aria-hidden="true"></span><span>라이브</span></button>
     <button type="button" id="open-looks" aria-label="저장한 룩"><svg><use href="#i-looks" /></svg><span>내 룩</span><b id="looks-count" hidden></b></button>
     <button type="button" id="open-tech-tab" aria-label="아키텍처 보기"><svg><use href="#i-arch" /></svg><span>아키텍처</span></button>
@@ -108,6 +118,7 @@
     <div class="card-row">
       <div class="layers" id="layers"></div>
       <button type="button" class="btn sm" id="open-detail" hidden>상세</button>
+      <button type="button" class="btn sm" id="edit-design" hidden>시안 수정</button>
       <button type="button" class="btn sm" id="compare" hidden>원래 모습</button>
       <button type="button" class="btn sm" id="share" aria-label="공유" hidden><svg><use href="#i-share" /></svg><span>공유</span></button>
       <button type="button" class="btn sm solid" id="save" hidden>저장</button>
@@ -253,6 +264,12 @@
   <dialog class="sheet glass" id="trend-sheet" aria-labelledby="trend-title">
     <button type="button" class="x" data-close aria-label="닫기"><svg><use href="#i-close" /></svg></button>
     <h2 id="trend-title">트렌드</h2>
+    <button type="button" class="studio-door" id="studio-door">
+      <img src="/assets/studio/door.jpg" alt="" width="72" height="96" />
+      <span><strong>내가 직접 디자인하기</strong><small>다음 시즌 트렌드로 시안을 그리고, 고쳐서, 바로 입어봅니다.</small></span>
+      <svg><use href="#i-right" /></svg>
+    </button>
+    <p class="sub">브랜드 상품으로 보기</p>
     <form class="field" id="trend-form">
       <input id="trend-input" type="search" autocomplete="off" placeholder="예: 파리 갈라룩" aria-label="트렌드 검색어" />
       <button type="submit" class="btn solid">찾기</button>
@@ -277,6 +294,7 @@
           <button type="button" class="btn sm" data-format="feed" aria-pressed="true">피드 4:5</button>
           <button type="button" class="btn sm" data-format="story" aria-pressed="false">스토리 9:16</button>
         </div>
+        <label class="share-sketch" id="share-sketch-row" hidden><input type="checkbox" id="share-sketch" checked /><span>내 스케치도 함께 넣기</span></label>
         <label for="share-caption">문구</label>
         <textarea id="share-caption" rows="8"></textarea>
       </div>
@@ -317,6 +335,118 @@
     </div>
     <p class="note">iPhone Safari 공유 버튼 → ‘홈 화면에 추가’ 또는 Android Chrome 메뉴 → ‘홈 화면에 추가’로 앱처럼 전체 화면 시연이 가능합니다.</p>
   </dialog>
+
+  <section class="studio" id="studio" data-stage="trend" aria-label="디자인 스튜디오" hidden>
+    <header class="studio-top">
+      <h2>디자인 스튜디오</h2>
+      <nav class="st-steps" id="st-steps" aria-label="단계">
+        <button type="button" data-stage="trend">트렌드</button>
+        <button type="button" data-stage="pick">시안</button>
+        <button type="button" data-stage="edit">수정</button>
+      </nav>
+      <button type="button" class="btn sm" id="studio-voice" aria-label="말로 디자인하기"><svg><use href="#i-mic" /></svg><span>말로 하기</span></button>
+      <button type="button" class="x" id="studio-close" aria-label="디자인 스튜디오 닫기"><svg><use href="#i-close" /></svg></button>
+    </header>
+    <div class="studio-body" id="studio-body">
+
+      <div class="st-trend">
+        <section class="st-board-pane" aria-labelledby="st-year">
+          <div class="st-pane-head">
+            <h2 id="st-year">다음 시즌 트렌드</h2>
+            <form class="field" id="st-query-form">
+              <input id="st-query" type="search" autocomplete="off" placeholder="예: 내년에 유행할 코트" aria-label="트렌드 질문" />
+              <button type="submit" class="btn">찾기</button>
+            </form>
+          </div>
+          <div id="st-board-body"></div>
+        </section>
+        <aside class="st-brief-pane">
+          <label for="st-brief">어떤 옷을 만들까요?</label>
+          <textarea id="st-brief" rows="4" maxlength="400" placeholder="예: 파리 만찬에 입을 벨벳 재킷과 와이드 팬츠"></textarea>
+          <div class="st-chosen" id="st-chosen" hidden></div>
+          <div class="st-ref" id="st-ref" hidden>
+            <img id="st-ref-img" alt="올린 시안" />
+            <span>올린 시안을 바탕으로 그립니다.</span>
+            <button type="button" class="st-note-x" id="st-ref-x" aria-label="올린 시안 빼기"><svg><use href="#i-close" /></svg></button>
+          </div>
+          <button type="button" class="btn solid wide" id="st-draw">시안 4장 그리기</button>
+          <div class="st-own">
+            <label class="btn" id="st-upload" tabindex="0"><svg><use href="#i-image" /></svg><span>내 시안 올리기</span><input type="file" id="st-file" accept="image/*" /></label>
+            <button type="button" class="btn" id="st-blank"><svg><use href="#i-pen" /></svg><span>직접 그리기</span></button>
+          </div>
+        </aside>
+      </div>
+
+      <div class="st-pick">
+        <div class="st-pane-head">
+          <h2>마음에 드는 시안을 고르세요</h2>
+          <button type="button" class="btn sm" id="st-again">다시 그리기</button>
+        </div>
+        <div class="st-grid" id="st-grid" aria-live="polite"></div>
+      </div>
+
+      <div class="st-edit">
+        <div class="st-strip" id="st-strip" role="group" aria-label="시안 바꾸기"></div>
+        <div class="st-desk">
+          <div class="st-sheet" id="st-sheet" data-tool="pen">
+            <img id="st-base" alt="지금 고치는 시안" draggable="false" />
+            <canvas id="st-ink" aria-label="시안 위에 그리기"></canvas>
+            <div id="st-pins"></div>
+            <div class="st-pin-pop" id="st-pin-pop" hidden>
+              <form id="st-pin-form">
+                <b id="st-pin-n"></b>
+                <input id="st-pin-text" type="text" maxlength="200" autocomplete="off" placeholder="예: 포켓을 더 크게" aria-label="이 자리 코멘트" />
+                <button type="submit" class="send" aria-label="코멘트 남기기"><svg><use href="#i-up" /></svg></button>
+              </form>
+            </div>
+            <div class="st-busy" id="st-busy" role="status" hidden>
+              <p id="st-busy-text"></p>
+              <button type="button" class="btn sm" id="st-cancel">취소</button>
+            </div>
+          </div>
+          <div class="st-tools" id="st-tools" role="toolbar" aria-label="그리기 도구">
+            <div class="st-tool-row">
+              <button type="button" data-tool="pen" aria-label="펜" title="펜"><svg><use href="#i-pen" /></svg></button>
+              <button type="button" data-tool="marker" aria-label="마커" title="마커"><svg><use href="#i-marker" /></svg></button>
+              <button type="button" data-tool="eraser" aria-label="지우개" title="지우개"><svg><use href="#i-eraser" /></svg></button>
+              <button type="button" data-tool="pick" aria-label="스포이트" title="스포이트"><svg><use href="#i-dropper" /></svg></button>
+              <button type="button" class="st-tool-note" data-tool="pin"><svg><use href="#i-note" /></svg><span>코멘트</span></button>
+              <input type="range" id="st-size" min="3" max="40" value="10" aria-label="굵기" />
+              <button type="button" id="st-undo" aria-label="되돌리기" title="되돌리기"><svg><use href="#i-undo" /></svg></button>
+              <button type="button" id="st-redo" aria-label="다시 하기" title="다시 하기"><svg><use href="#i-redo" /></svg></button>
+              <button type="button" class="st-tool-text" id="st-clear" aria-label="모두 지우기" title="모두 지우기"><svg><use href="#i-trash" /></svg><span>모두 지우기</span></button>
+            </div>
+            <div class="st-palette-row">
+              <div class="st-palette" id="st-palette" role="group" aria-label="팔레트"></div>
+              <input type="color" id="st-custom" value="#b3202c" aria-label="다른 색 고르기" title="다른 색 고르기" />
+            </div>
+          </div>
+        </div>
+        <aside class="st-side">
+          <div class="st-title">
+            <h2 id="st-name"></h2>
+            <p id="st-point"></p>
+            <div class="st-chosen" id="st-pieces"></div>
+          </div>
+          <div class="st-say">
+            <label for="st-comment">바꾸고 싶은 점</label>
+            <ol class="st-notes" id="st-notes"></ol>
+            <textarea id="st-comment" rows="3" maxlength="600" placeholder="예: 기장은 무릎까지, 단추는 골드로"></textarea>
+            <button type="button" class="btn wide" id="st-apply">수정 반영</button>
+          </div>
+          <div class="st-history" id="st-history" hidden>
+            <p>수정 기록</p>
+            <div class="st-versions" id="st-versions"></div>
+          </div>
+          <div class="st-go">
+            <button type="button" class="btn" id="st-share"><svg><use href="#i-share" /></svg><span>시안 공유</span></button>
+            <button type="button" class="btn" id="st-wear">입어보기</button>
+            <button type="button" class="btn solid" id="st-apply-bar" hidden>수정 반영</button>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
 
   <aside class="voice glass" id="voice" aria-label="라이브 스타일리스트" hidden>
     <header class="live-top">

@@ -8,7 +8,7 @@
 
 Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · Gemini Helium · Gemini Embedding 2 · Cloud Run
 
-[![Version](https://img.shields.io/badge/version-v14.0.0-18181B?style=flat-square)](backend/main.py)
+[![Version](https://img.shields.io/badge/version-v15.0.0-18181B?style=flat-square)](backend/main.py)
 [![License](https://img.shields.io/badge/license-Apache%202.0-18181B?style=flat-square)](LICENSE)
 [![Python 3.13](https://img.shields.io/badge/Python-3.13-18181B?style=flat-square&logo=python&logoColor=white)](#8-quick-start-local-development)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-18181B?style=flat-square&logo=fastapi&logoColor=white)](#6-api--websocket-reference)
@@ -70,9 +70,11 @@ Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · 
 | Fail-Closed Visual QA Gate | Before returning any fitted frame, `Gemini Helium` audits missing items, hallucinated unworn slots (`outer`, `eyewear`, `headwear`, `neckwear`, `bag`), placement defects, and cropped feet (`box[3] > 0.985`), triggering automatic corrective retries. |
 | 360° Turntable & Poses | 72-frame spin for the default character, plus on-demand 8-angle rotations (`0°–315°`) and 3 editorial poses (`pose_walk`, `pose_side`, `pose_back_glance`). Rotated frames that fail QA are never exposed. |
 | Digital Twin Mannequin | Crops strictly around the **head and neck** from 1 front photo (plus optional left/right 35° angles, up to 3 total) so existing clothes never bleed into the generated white-tee/jeans/sneakers studio mannequin. |
-| Live Voice & Camera Stylist | Bidirectional WebSocket bridge to `Gemini Live 1` featuring 9 function-calling tools, session resumption, 60-second browser reattach grace period, Korean spoken-price formatting (`spoken_won`), and adaptive RMS barge-in/floor detection. |
+| Live Voice & Camera Stylist | Bidirectional WebSocket bridge to `Gemini Live 1` featuring 13 function-calling tools, session resumption, 60-second browser reattach grace period, Korean spoken-price formatting (`spoken_won`), and adaptive RMS barge-in/floor detection. |
 | Hybrid Fashion Knowledge RAG | 174 search-grounded expert notes across 87 topics embedded with `Gemini Embedding 2` (768-dim), ranked with cosine similarity + bigram lexical tie-breaking + gender filtering (with optional live fashion news). |
 | Trend-to-Closet | Uses `Google Search` grounding to analyze trends and synthesize 4 studio packshots in parallel with real brands, single numeric prices, and official retailers (filtering out parallel importers and open markets). |
+| Design Studio | Pick next-season colors and design elements grounded in Google Search, or upload your own drawing, and `Nano Banana 3` sketches up to 4 directions. Draw on the chosen sketch with a palette, pin comments, or just say the change, then turn it into real garments to try on and share. |
+| Budget guard | A spoken budget is split into a cap per item. Products above the cap, or without a readable price, are rejected and searched again before anything is shown. |
 | Multi-Channel Import | Supports file upload, drag-and-drop, clipboard paste, product URLs, keyword search, and a **Chrome Extension MV3** side panel. Blocked luxury-mall URLs fall back to Google Search grounding. |
 | Per-Item AI Size Advisor | Combines gender, height, weight, fit preference, and appearance profile with brand-specific grounding to output an overall summary and 1:1 per-item sizes (inches, KR/EU/FR/IT, mm). |
 | Live Weather & Backdrops | Open-Meteo real-time Seoul Gangnam weather (15-minute TTL cache) with temperature-based tips, 5 curated dual-orientation scenes (`terrace`, `lake`, `pearl`, `skyline`, `pink`), and voice-prompted custom backdrops. |
@@ -393,7 +395,7 @@ Defined in `backend/config.py`:
 | Method | Path | Rate Limited | Description |
 |---|---|---:|---|
 | `GET` | `/` | No | Main SPA (`frontend/index.html`) |
-| `GET` | `/api/health` | No | Version (`14.0.0`), active models (`image`, `motion`, `text`, `live`), and feature flags |
+| `GET` | `/api/health` | No | Version (`15.0.0`), active models (`image`, `motion`, `text`, `live`), and feature flags |
 | `GET` | `/api/weather` | Yes | Live Seoul Gangnam weather and styling tip (Open-Meteo, 15 m cache) |
 | `GET` | `/api/catalog` | No | 6 sample models (including `model_host` and `model_muse`), 39 garments, 6 pre-rendered 3-piece outfit `presets`, `motion`, `extension_origin`, `public_app_url`, `has_mobile_qr` |
 | `POST` | `/api/person` | Yes | Analyze uploaded photo and return transparent cutout |
@@ -407,6 +409,9 @@ Defined in `backend/config.py`:
 | `POST` | `/api/size-recommend` | Yes | Overall and per-item AI size recommendation |
 | `GET` | `/api/trends?q=` | Yes | Trend lookup (1 h LRU cache, max 16 entries) |
 | `POST` | `/api/trends/ask` | Yes | Personalized trend analysis + 4 synthesized packshots |
+| `POST` | `/api/design/board` · `/element` | Yes | Next-season board (6 colors, 6 design elements, sources) and element pictures; only the default board is cached, weekly |
+| `POST` | `/api/design/concepts` · `/sketch` · `/read` | Yes | Directions from the brief, chosen trends or uploaded drawing; one sketch; reading an uploaded drawing |
+| `POST` | `/api/design/revise` · `/garment` | Yes | Redraws with marks, pinned comments and spoken wishes (checked by Helium, one retry); turns one sketched garment into a product cut and cutout |
 | `GET` | `/extension.zip` | No | Packages `extension/` as a zip (injects `PUBLIC_APP_URL` into `panel.js` when set) |
 | `GET` | `/manifest.webmanifest` | No | PWA web manifest |
 | `GET` | `/favicon.ico` | No | Favicon |
@@ -440,7 +445,7 @@ atelier-gemini/
 │   ├── index.html, manifest.webmanifest
 │   ├── css/style.css
 │   ├── fonts/PretendardVariable.woff2
-│   ├── js/                         # app.js, live.js, mic-worklet.js, share.js
+│   ├── js/                         # app.js, live.js, mic-worklet.js, share.js, studio.js
 │   └── assets/                     # models (5), garments (39), cut, host (72 spin frames), gcp icons, 5 backdrops, 2 intro videos
 ├── extension/                      # Chrome Extension MV3 (v1.3.0)
 ├── scripts/                        # generate_assets.py, build_fashion_knowledge.py

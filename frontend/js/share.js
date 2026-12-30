@@ -33,12 +33,14 @@
   /* ---------- caption ---------- */
 
   function itemLabel({ brand, name }) {
-    const b = String(brand || "").trim();
+    const b = brand === "내 디자인" ? "" : String(brand || "").trim();
     const n = String(name || "").trim();
     return b && !n.toLowerCase().includes(b.toLowerCase()) ? `${b} ${n}` : n;
   }
 
-  function defaultCaption(items) {
+  function defaultCaption(items, { kind, title, sketch } = {}) {
+    if (kind === "sketch") return [`내가 디자인한 ${title || "룩"}`, items.map((i) => i.name).join("\n"), "#나의디자인 #패션스케치 #AI디자인"].filter(Boolean).join("\n\n");
+    if (sketch) return ["직접 디자인해서 입어본 룩", items.map(itemLabel).join("\n"), "#나의디자인 #OOTD #AI피팅"].filter(Boolean).join("\n\n");
     return ["오늘의 룩", items.map(itemLabel).join("\n"), "#OOTD #데일리룩 #AI피팅"].filter(Boolean).join("\n\n");
   }
 
@@ -167,6 +169,29 @@
     ctx.restore();
   }
 
+  // The customer's own drawing next to the outfit it became.
+  function drawSketch(ctx, img, kind) {
+    const w = kind === "story" ? 290 : 262;
+    const h = Math.round((w * img.naturalHeight) / img.naturalWidth);
+    const x = 40;
+    const y = (kind === "story" ? 1370 : ctx.canvas.height - 40) - h - 20;
+    ctx.save();
+    ctx.shadowColor = "rgba(30, 32, 36, 0.28)";
+    ctx.shadowBlur = 30;
+    ctx.shadowOffsetY = 10;
+    ctx.fillStyle = "#ffffff";
+    roundRect(ctx, x, y, w + 20, h + 20, 26);
+    ctx.restore();
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(x + 10, y + 10, w, h, 18);
+    ctx.clip();
+    ctx.drawImage(img, x + 10, y + 10, w, h);
+    ctx.restore();
+  }
+
+  const withSketch = (target) => Boolean(target.sketch && target.kind !== "sketch" && $("share-sketch").checked);
+
   const validBox = (b) => Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) && b[2] > b[0] && b[3] > b[1];
 
   async function render(target, kind) {
@@ -203,7 +228,9 @@
     }
 
     // The picture is generated, and says so wherever it travels.
-    const credit = "Atelier Gemini · AI 가상 피팅";
+    const drawn = target.kind === "sketch";
+    const credit = drawn ? "Atelier Gemini · AI 디자인 스케치" : "Atelier Gemini · AI 가상 피팅";
+    if (withSketch(target)) drawSketch(ctx, await loadImage(target.sketch), kind);
     if (kind === "story") {
       // Stories have no caption, so the item names go on the image, clear of Instagram's own buttons.
       ctx.textAlign = "center";
@@ -211,7 +238,8 @@
       ctx.font = `650 34px ${FONT}`;
       const maxW = W - 260;
       let lines;
-      if (target.items.length > 2) {
+      if (drawn) lines = [clip(ctx, target.title || "내가 디자인한 룩", maxW)];
+      else if (target.items.length > 2) {
         const suffix = ` 외 ${target.items.length - 1}개`;
         lines = [`${clip(ctx, itemLabel(target.items[0]), maxW - ctx.measureText(suffix).width)}${suffix}`];
       } else {
@@ -491,11 +519,13 @@
   }
 
   function open(target, options = {}) {
-    look = { photo: target.photo || "", cutout: target.cutout || "", box: target.box, room: ROOM_URL.test(target.room || "") ? target.room : "", items: target.items || [] };
+    look = { photo: target.photo || "", cutout: target.cutout || "", box: target.box, room: ROOM_URL.test(target.room || "") ? target.room : "", items: target.items || [], sketch: target.sketch || "", kind: target.kind || "look", title: target.title || "" };
+    $("share-sketch-row").hidden = !look.sketch || look.kind === "sketch";
+    $("share-sketch").checked = true;
     format = options.format === "story" ? "story" : "feed";
     const custom = typeof options.caption === "string" ? options.caption.replace(/\r\n/g, "\n").trim().slice(0, 800) : "";
     $("share-image").hidden = true;
-    $("share-caption").value = custom || defaultCaption(look.items);
+    $("share-caption").value = custom || defaultCaption(look.items, look);
     const emailInput = $("share-email-to");
     if (emailInput) {
       let saved = "";
@@ -529,6 +559,7 @@
   }
 
   function wire() {
+    $("share-sketch").addEventListener("change", () => draw());
     document.querySelectorAll("#share-formats button").forEach((b) =>
       b.addEventListener("click", () => {
         if (b.dataset.format === format) return;
