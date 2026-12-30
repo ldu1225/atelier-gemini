@@ -363,12 +363,12 @@ LIVE_TOOLS = [
                 name="email_look",
                 description=(
                     "현재 입은 룩(또는 방금 본 추천 리스트)의 사진·상품명·가격·구매 링크를 지정한 이메일 주소로 보냅니다. "
-                    "고객이 'dulee@google.com으로 이메일 보내줘'처럼 이메일 전송을 요청할 때 호출하세요."
+                    "고객이 'user@example.com으로 이메일 보내줘'처럼 이메일 전송을 요청할 때 호출하세요."
                 ),
                 parameters=types.Schema(
                     type=types.Type.OBJECT,
                     properties={
-                        "to": types.Schema(type=_STR, description="받을 이메일 주소 (예: dulee@google.com)"),
+                        "to": types.Schema(type=_STR, description="받을 이메일 주소 (예: user@example.com)"),
                         "note": types.Schema(type=_STR, description="메일 본문에 덧붙일 짧은 메모 (선택)"),
                     },
                     required=["to"],

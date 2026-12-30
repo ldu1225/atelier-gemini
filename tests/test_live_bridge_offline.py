@@ -258,11 +258,11 @@ async def main():
     # email_look tool sends WS event with truthful compose message when SMTP is not configured
     b.has_look = True
     out_em = len(ws.out); say_em = len(say)
-    c.script.put_nowait(CALL("email_look", {"to": "dulee 골뱅이 google.com", "note": "오늘 룩"}, "em1"))
+    c.script.put_nowait(CALL("email_look", {"to": "user 골뱅이 example.com", "note": "오늘 룩"}, "em1"))
     await asyncio.sleep(0.1)
     em_ws = [m for m in ws.out[out_em:] if m["type"] == "email_look"]
     em_tool = [s[1] for s in say[say_em:] if s[0] == "tool"]
-    ok(em_ws == [{"type": "email_look", "to": "dulee@google.com", "note": "오늘 룩"}] and any("SMTP" in str(x) for x in em_tool), f"이메일 툴 전달: {em_ws}")
+    ok(em_ws == [{"type": "email_look", "to": "user@example.com", "note": "오늘 룩"}] and any("SMTP" in str(x) for x in em_tool), f"이메일 툴 전달: {em_ws}")
     # adjust_wearing leak scrubbing, intent exclusion, and style-preserving _clean_worn
     sc_adj = L._TranscriptScrubber()
     out_adj = "".join(sc_adj.feed(ch) for ch in '옮겨 드릴게요. adjust_wearing(slot="bag", style="left_hand")') + sc_adj.flush_end()

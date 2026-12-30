@@ -17,15 +17,18 @@ Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · 
 
 [한국어](README.md) &nbsp;|&nbsp; **English**
 
-[Overview](#1-overview) &nbsp;·&nbsp; [Screenshots](#2-screenshots) &nbsp;·&nbsp; [Architecture](#3-architecture) &nbsp;·&nbsp; [Security & Privacy](#5-security-privacy--secret-hygiene) &nbsp;·&nbsp; [Local Setup](#8-quick-start-local-development) &nbsp;·&nbsp; [Cloud Run Deploy](#9-deploying-to-google-cloud-run)
+[Overview](#1-overview) &nbsp;·&nbsp; [Demo Videos & Screenshots](#2-demo-videos--screenshots) &nbsp;·&nbsp; [Architecture](#3-architecture) &nbsp;·&nbsp; [Security & Privacy](#5-security-privacy--secret-hygiene) &nbsp;·&nbsp; [Local Setup](#8-quick-start-local-development) &nbsp;·&nbsp; [Cloud Run Deploy](#9-deploying-to-google-cloud-run)
 
 </div>
 
 <br/>
 
 <p align="center">
-  <img src="docs/assets/screens/01-hero-stage.png" alt="Atelier Gemini 360-degree virtual fitting stage" width="100%" />
+  <a href="docs/assets/demos/01-tryon-motion.mp4">
+    <img src="docs/assets/demos/01-tryon-motion.webp" alt="Atelier Gemini 2K multi-layer try-on and 5-pose 360-degree motion demo" width="100%" />
+  </a>
 </p>
+<p align="center"><em>Atelier Gemini v15.0.0 live recording — 2K multi-layer try-on and Gemini Omni 1.2 Flash 5-pose / 360° motion (click to open 720p30 MP4)</em></p>
 
 > [!NOTE]
 > This is a full-stack reference demo built on Google Cloud Vertex AI and the Gemini Live API. It is not an officially supported Google product. Brand names, prices, and store links in the bundled sample wardrobe are for demonstration purposes only.
@@ -38,7 +41,9 @@ Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · 
 ## Table of Contents
 
 1. [Overview](#1-overview)
-2. [Screenshots](#2-screenshots)
+2. [Demo Videos & Screenshots](#2-demo-videos--screenshots)
+   - [2.1 Feature Demo Videos (Click for 720p30 MP4)](#21-feature-demo-videos-click-for-720p30-mp4)
+   - [2.2 Desktop & Mobile Screenshots](#22-desktop--mobile-screenshots)
 3. [Architecture](#3-architecture)
    - [3.1 High-Level System Architecture](#31-high-level-system-architecture)
    - [3.2 2K Virtual Try-On & Fail-Closed Visual QA Pipeline](#32-2k-virtual-try-on--fail-closed-visual-qa-pipeline)
@@ -83,78 +88,126 @@ Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · 
 
 ---
 
-## 2. Screenshots
+## 2. Demo Videos & Screenshots
 
-### Desktop Fitting Stage (Multi-Slot 2K Try-On)
+### 2.1 Feature Demo Videos (Click for 720p30 MP4)
+
+All three recordings below are captured directly from production Atelier Gemini v15.0.0. Click any animated preview to open its 720p 30fps MP4 file.
+
+#### 1) 2K Multi-Layer Virtual Try-On & Gemini Omni 5-Pose / 360° Motion
 
 <p align="center">
-  <img src="docs/assets/screens/01-hero-stage.png" alt="Men's 4-item 2K layered try-on" width="100%" />
+  <a href="docs/assets/demos/01-tryon-motion.mp4">
+    <img src="docs/assets/demos/01-tryon-motion.webp" alt="2K multi-layer virtual try-on and 5-pose 360-degree motion demo" width="100%" />
+  </a>
 </p>
-<p align="center"><em>4-item simultaneous 2K try-on: open camel coat, grey cashmere turtleneck, charcoal trousers, and suede loafers (lake backdrop)</em></p>
+<p align="center"><em>Paris Trench Chic Look -> 360° spin, Walk, Back Glance, and Side poses -> instant switch to Classic Tweed Look (<a href="docs/assets/demos/01-tryon-motion.mp4">Open HD MP4</a>)</em></p>
+
+#### 2) Design Studio (Trends, 4 AI Sketches, Freehand Drawing, Live Edits, Wear & Share)
 
 <p align="center">
-  <img src="docs/assets/screens/02-womens-fitting.png" alt="Women's 5-item 2K layered try-on" width="100%" />
+  <a href="docs/assets/demos/02-design-studio.mp4">
+    <img src="docs/assets/demos/02-design-studio.webp" alt="Design Studio trend board, croquis freehand drawing, live edits, wear and share demo" width="100%" />
+  </a>
 </p>
-<p align="center"><em>5-item simultaneous 2K try-on: ivory tweed jacket, cream turtleneck, wide trousers, black slingbacks, and handbag (pearl backdrop)</em></p>
+<p align="center"><em>Pick 2027 trend colors & elements -> 4 Nano Banana 3 sketches -> draw on blank croquis + pin comment -> live boatneck edit -> wear in 2K, spin 360°, and share with sketch (<a href="docs/assets/demos/02-design-studio.mp4">Open HD MP4</a>)</em></p>
 
-### Live Stylist & Avatar Wizard
+#### 3) Gemini Live 1 Stylist, Budget Guard & Custom Paris Backdrop
+
+<p align="center">
+  <a href="docs/assets/demos/03-live-stylist-budget.mp4">
+    <img src="docs/assets/demos/03-live-stylist-budget.webp" alt="Live stylist spoken budget guard and custom Paris Eiffel Tower terrace backdrop demo" width="100%" />
+  </a>
+</p>
+<p align="center"><em>Spoken 500,000 KRW budget request -> verified under-budget COS dress (220,000 KRW) fitted in 2K -> real-time custom Paris Eiffel Tower terrace backdrop (<a href="docs/assets/demos/03-live-stylist-budget.mp4">Open HD MP4</a>)</em></p>
+
+---
+
+### 2.2 Desktop & Mobile Screenshots
+
+#### Main Stage (2K Multi-Slot Try-On & 5-Pose Motion Bar)
 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/assets/screens/03-live-stylist.png" alt="Gemini Live 1 stylist drawer" width="100%" />
-      <p align="center"><em>Gemini Live 1 voice/text stylist drawer with product info cards</em></p>
+      <img src="docs/assets/screens/01-hero-stage.png" alt="Paris Trench Chic Look 2K try-on" width="100%" />
+      <p align="center"><em>Butter-yellow trench coat, cream turtleneck, and ivory wide trousers with 5-pose bar</em></p>
     </td>
     <td width="50%">
-      <img src="docs/assets/screens/04-avatar-wizard.png" alt="My Mannequin and profile sheet" width="100%" />
-      <p align="center"><em>Mannequin wizard, profile metrics, taste tags, and 5 sample models</em></p>
+      <img src="docs/assets/screens/02-womens-fitting.png" alt="Classic Tweed Look 2K try-on" width="100%" />
+      <p align="center"><em>Ivory tweed jacket, pink organza ribbon blouse, and black pleated midi skirt in 2K</em></p>
     </td>
   </tr>
 </table>
 
-### Trend Discovery & Per-Item AI Sizing
+#### Design Studio (4 AI Sketches & Blank Croquis Drawing + Pin Comments)
 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/assets/screens/05-trends.png" alt="Grounded trend discovery" width="100%" />
-      <p align="center"><em>Google Search-grounded trend briefing with synthesized packshots</em></p>
+      <img src="docs/assets/screens/03-design-studio-trends.png" alt="Design Studio 4 AI sketches" width="100%" />
+      <p align="center"><em>Four Nano Banana 3 direction sketches grounded in 2027 trends</em></p>
     </td>
     <td width="50%">
-      <img src="docs/assets/screens/06-detail-size.png" alt="Outfit detail and AI sizing" width="100%" />
-      <p align="center"><em>Outfit detail sheet with per-item AI size recommendations</em></p>
+      <img src="docs/assets/screens/04-design-studio-draw.png" alt="Design Studio freehand drawing and pin comment" width="100%" />
+      <p align="center"><em>Freehand croquis drawing with color palette and numbered pin comment</em></p>
     </td>
   </tr>
 </table>
 
-### Social Share Sheet, Garment Import & In-App Architecture
+#### Live Stylist (Budget Guard) & Avatar Wizard
 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/assets/screens/07-share-sheet.png" alt="Social share sheet" width="100%" />
-      <p align="center"><em>Client-side 4:5 feed / 9:16 story share sheet</em></p>
+      <img src="docs/assets/screens/05-live-stylist.png" alt="Gemini Live 1 stylist drawer with budget-checked product card" width="100%" />
+      <p align="center"><em>Gemini Live 1 real-time stylist drawer with budget-verified product card</em></p>
     </td>
     <td width="50%">
-      <img src="docs/assets/screens/09-import-sheet.png" alt="Garment import sheet" width="100%" />
-      <p align="center"><em>Paste/upload, URL/search import, and Chrome extension instructions</em></p>
+      <img src="docs/assets/screens/06-avatar-wizard.png" alt="My Mannequin and profile sheet" width="100%" />
+      <p align="center"><em>Mannequin wizard, profile metrics, taste tags, and remembered style</em></p>
     </td>
   </tr>
 </table>
 
-<p align="center">
-  <img src="docs/assets/screens/08-tech-architecture.png" alt="In-app Google Cloud architecture view" width="88%" />
-</p>
-<p align="center"><em>Built-in Google Cloud architecture overview modal</em></p>
+#### Per-Item AI Sizing & Social Share Sheet (with Sketch)
 
-### Mobile PWA (390×844)
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/screens/07-detail-size.png" alt="Outfit detail and per-item AI sizing" width="100%" />
+      <p align="center"><em>Outfit detail sheet with brand-specific 1:1 AI size recommendations</em></p>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/screens/08-share-sheet.png" alt="Client-side social share sheet with sketch toggle" width="100%" />
+      <p align="center"><em>Client-side 4:5 feed / 9:16 story share sheet with original design sketch option</em></p>
+    </td>
+  </tr>
+</table>
+
+#### Garment Import & In-App Google Cloud Architecture (v15)
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/screens/10-import-sheet.png" alt="Garment import sheet" width="100%" />
+      <p align="center"><em>Paste/upload, URL/search import, and Chrome MV3 extension v1.3.0 guide</em></p>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/screens/09-tech-architecture.png" alt="In-app Google Cloud architecture view" width="100%" />
+      <p align="center"><em>Built-in Google Cloud architecture modal featuring Gemini Omni 1.2 Flash and Cloud Storage cache</em></p>
+    </td>
+  </tr>
+</table>
+
+#### Mobile PWA (390×844)
 
 <p align="center">
-  <img src="docs/assets/screens/10-mobile-stage.png" alt="Mobile full-screen fitting stage" width="38%" />
+  <img src="docs/assets/screens/11-mobile-stage.png" alt="Mobile full-screen fitting stage with 5-pose bar" width="38%" />
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/assets/screens/11-mobile-closet.png" alt="Mobile closet drawer" width="38%" />
+  <img src="docs/assets/screens/12-mobile-closet.png" alt="Mobile closet drawer" width="38%" />
 </p>
-<p align="center"><em>Mobile full-screen stage (left) and closet drawer (right)</em></p>
+<p align="center"><em>Mobile full-screen stage with 5-pose bar (left) and closet drawer (right)</em></p>
 
 ---
 
@@ -180,7 +233,9 @@ flowchart LR
         MW["Security Headers / CSP<br/>IP Rate Limit (1200/10m)"]
         REST["REST API<br/>/api/* · /extension.zip"]
         WSB["Live WebSocket Bridge<br/>/ws/live · Resumption · 60s Grace"]
-        AI["fashion_ai.py<br/>Try-On · QA Gate · Trends · Sizing"]
+        AI["fashion_ai.py<br/>Try-On · QA Gate · Budget · Trends · Sizing"]
+        STU["design_studio.py<br/>Trends · Sketches · Drawing Edits"]
+        MOT["motion.py<br/>5-Pose · 360° Chroma-Key · GCS Cache"]
         RAG["fashion_knowledge.py<br/>174 Notes · 768-dim float16"]
         WF["web_fetch.py<br/>SSRF Defense + DNS IP Pinning"]
         WX["weather.py<br/>15m TTL Cache"]
@@ -189,9 +244,12 @@ flowchart LR
         MW --> REST
         MW --> WSB
         REST --> AI
+        REST --> STU
+        REST --> MOT
         REST --> WF
         REST --> WX
         WSB --> AI
+        WSB --> STU
         WSB --> RAG
         AI --> IMG
         AI --> WF
@@ -199,11 +257,13 @@ flowchart LR
 
     subgraph GCP["Google Cloud AI & External Services"]
         NB3["Vertex AI<br/>gemini-nano-banana-3 (2K)"]
+        OMNI["Vertex AI<br/>gemini-omni-1.2-flash (720p)"]
         HYD["Vertex AI<br/>gemini-4-hydrogen"]
         HEL["Vertex AI<br/>gemini-helium"]
         NEO["Vertex AI<br/>gemini-4-neon (fallback)"]
         EMB["Vertex AI<br/>gemini-embedding-2"]
         GS["Google Search Grounding"]
+        GCS["Cloud Storage<br/>MOTION_CACHE_BUCKET"]
         LIVE["Gemini Developer API v1beta<br/>gemini-live-1"]
         SM["Secret Manager<br/>GEMINI_API_KEY"]
         METEO["Open-Meteo API"]
@@ -215,6 +275,10 @@ flowchart LR
     WEB -- "WSS /ws/live" --> MW
 
     AI --> NB3
+    STU --> NB3
+    STU --> HEL
+    MOT --> OMNI
+    MOT --> GCS
     AI --> HYD
     AI --> HEL
     AI --> NEO
@@ -281,7 +345,7 @@ sequenceDiagram
     participant T as Worker Pool (Search / RAG / Backdrop)
 
     U->>B: WSS /ws/live + hello(sid, closet, profile, worn, weather)
-    B->>G: client.aio.live.connect(Aoede, ko-KR, resumption handle, 9 tools)
+    B->>G: client.aio.live.connect(Aoede, ko-KR, resumption handle, 13 tools)
     G-->>B: Session open + session_resumption_update
     B-->>U: ready(model, sid)
 
@@ -314,11 +378,13 @@ sequenceDiagram
     B-->>U: ready + queued backlog flushed
 ```
 
-#### Registered Live Tools (9)
+#### Registered Live Tools (13)
 
 | Tool | Purpose | Limits / Guards |
 |---|---|---|
-| `search_and_try_on` | Search the web for real products and try them on | Max 4 items/call, 40/session, 75 s timeout |
+| `search_and_try_on` | Search the web for real products and try them on | Max 4 items/call, 40/session, 75 s timeout, spoken budget cap enforcement |
+| `browse_items` | Show candidate product cards without dressing the avatar | Max 4 items/call; leaves avatar unchanged when user asks to browse only |
+| `adjust_wearing` | Adjust how a worn item sits (bag hand side, open/closed coat, sleeves) | Allowlisted slots & styles; confirms visual result before reporting done |
 | `take_off` | Remove specified slots (or `all`) | Deterministic `wants_take_off` fallback if the model only speaks without calling |
 | `wear_from_closet` | Wear an existing closet item when explicitly requested | Rejects unsolicited substitutions when the user did not reference the closet |
 | `show_item_info` | Render product cards (photo, price, size, store link) in chat | Deterministic `wants_item_info` fallback early and on `turn_complete` |
@@ -327,6 +393,8 @@ sequenceDiagram
 | `change_background` | Switch to 5 preset scenes, `random`, or `custom` painted place | 5 s debounce, max 12 custom backdrops/session |
 | `save_look` | Save current outfit to browser `'My Looks'` | Only invoked when asked |
 | `share_look` | Open share sheet (`feed`/`story`, `instagram`/`threads`/`x`, `caption`) | Refuses when no look is worn; never auto-posts |
+| `email_look` | Open email composer with outfit summary and items | Reports truthfully when SMTP is not configured |
+| `design_studio` | Drive Design Studio (`trend`, `sketch`, `pick`, `edit`, `previous`, `wear`, `share`) | Rejects overlapping jobs; deterministic `wants_design` fallback on turn end |
 
 ### 3.5 Hybrid Fashion Knowledge RAG Pipeline
 
@@ -367,7 +435,8 @@ Defined in `backend/config.py`:
 
 | Constant | Model ID | Endpoint / Location | Role |
 |---|---|---|---|
-| `IMAGE_PRIMARY_MODEL` | `gemini-nano-banana-3` | Vertex AI (`global`) | 2K mannequins, layered try-on, 360° angles/poses, custom backdrops, studio packshots |
+| `IMAGE_PRIMARY_MODEL` | `gemini-nano-banana-3` | Vertex AI (`global`) | 2K mannequins, layered try-on, 360° angles/poses, Design Studio sketches/edits/garments, custom backdrops, studio packshots |
+| `MOTION_MODEL` | `gemini-omni-1.2-flash` | Vertex AI (`global`) | 5-pose (`idle`, `turn`, `walk`, `glance`, `side`) 720p living-avatar motion videos from 1 fitted image |
 | `TEXT_PRIMARY_MODEL` | `gemini-4-hydrogen` | Vertex AI (`global`) | Trend analysis, complex reasoning, metadata enrichment, brand sizing |
 | `TEXT_FAST_MODEL` | `gemini-helium` | Vertex AI (`global`) | Visual QA gate, garment detection, head-box detection, product search, news summary |
 | `TEXT_FALLBACK_MODELS` | `gemini-helium`, `gemini-4-neon` | Vertex AI (`global`) | Ordered fallbacks for text JSON generation |
@@ -397,7 +466,7 @@ Defined in `backend/config.py`:
 | `GET` | `/` | No | Main SPA (`frontend/index.html`) |
 | `GET` | `/api/health` | No | Version (`15.0.0`), active models (`image`, `motion`, `text`, `live`), and feature flags |
 | `GET` | `/api/weather` | Yes | Live Seoul Gangnam weather and styling tip (Open-Meteo, 15 m cache) |
-| `GET` | `/api/catalog` | No | 6 sample models (including `model_host` and `model_muse`), 39 garments, 6 pre-rendered 3-piece outfit `presets`, `motion`, `extension_origin`, `public_app_url`, `has_mobile_qr` |
+| `GET` | `/api/catalog` | No | 6 sample models (including `model_host` and `model_muse`), 39 garments, 12 pre-rendered 3-piece outfit `presets` (6 male, 6 female), `motion`, `extension_origin`, `public_app_url`, `has_mobile_qr` |
 | `POST` | `/api/person` | Yes | Analyze uploaded photo and return transparent cutout |
 | `POST` | `/api/avatar/create` | Yes | Generate full-body `mannequin` or `original` avatar (front + optional left/right, height/weight) |
 | `POST` | `/api/import/detect` | Yes | Detect up to 4 wearable items from image or URL + enrich metadata (search fallback for blocked URLs) |
@@ -419,7 +488,7 @@ Defined in `backend/config.py`:
 ### WebSocket `/ws/live`
 
 - **Client -> Server**: `hello` (15 s timeout, max 256 KB), `audio` (base64 16 kHz PCM), `video` (base64 JPEG), `context`, `fitted` (`ok: bool`), `text` (max 600 chars), `stop`
-- **Server -> Client**: `ready` (`model`, `sid`), `audio` (base64 24 kHz PCM), `transcript` (`role`), `status`, `notice`, `import_and_wear`, `search_done`, `try_on`, `take_off`, `item_info`, `rotate_avatar`, `backdrop`, `backdrop_status`, `save_look`, `share_look`, `interrupted`, `turn_complete`, `error`
+- **Server -> Client**: `ready` (`model`, `sid`), `audio` (base64 24 kHz PCM), `transcript` (`role`), `status`, `notice`, `import_and_wear`, `search_done`, `try_on`, `adjust_wearing`, `take_off`, `item_info`, `rotate_avatar`, `backdrop`, `backdrop_status`, `save_look`, `share_look`, `email_look`, `design`, `interrupted`, `turn_complete`, `error`
 
 ---
 
@@ -435,21 +504,23 @@ atelier-gemini/
 ├── .dockerignore / .gcloudignore   # Build/deploy ignore rules
 ├── LICENSE                         # Apache 2.0
 ├── README.md / README.en.md        # Korean / English documentation
-├── docs/assets/screens/            # Desktop & mobile screenshots
+├── docs/assets/
+│   ├── demos/                      # README feature demos (Animated WebP + 720p30 MP4)
+│   └── screens/                    # v15 desktop & mobile screenshots (12)
 ├── backend/
-│   ├── config.py                   # Env config, model IDs, body slots, 5 models & 39 garments
+│   ├── config.py                   # Env config, model IDs, body slots, 6 models, 39 garments & 12 presets
 │   ├── main.py                     # FastAPI app, CSP middleware, rate limiter, REST/WS routes
 │   ├── data/                       # mens_closet.json (11), fashion_knowledge.json (174), .npy (174x768)
-│   └── services/                   # auth, fashion_ai, live_bridge, fashion_knowledge, imaging, web_fetch, weather, loop_watch
+│   └── services/                   # auth, design_studio, fashion_ai, live_bridge, motion, fashion_knowledge, imaging, web_fetch, weather, loop_watch
 ├── frontend/
 │   ├── index.html, manifest.webmanifest
 │   ├── css/style.css
 │   ├── fonts/PretendardVariable.woff2
-│   ├── js/                         # app.js, live.js, mic-worklet.js, share.js, studio.js
-│   └── assets/                     # models (5), garments (39), cut, host (72 spin frames), gcp icons, 5 backdrops, 2 intro videos
+│   ├── js/                         # app.js, live.js, mic-worklet.js, motion.js, share.js, studio.js
+│   └── assets/                     # models (6), garments (39), presets (12), studio croquis, motion, cut, host (72 spin frames), gcp icons, 5 backdrops, 2 intro videos
 ├── extension/                      # Chrome Extension MV3 (v1.3.0)
 ├── scripts/                        # generate_assets.py, build_fashion_knowledge.py
-└── tests/                          # offline bridge, Playwright share UI, live E2E, live conversation
+└── tests/                          # offline bridge, studio/budget, motion, concurrency fuzz, Playwright share UI, live E2E, live conversation
 ```
 
 ---
@@ -580,14 +651,20 @@ gcloud run services update "${SERVICE}" \
 | `HOST` | No | `0.0.0.0` | Bind host for `run_local.sh` |
 | `PORT` | No | `8088` (`8080` in Docker) | HTTP server port |
 | `REMBG_HOME` | No | `/app/.rembg` (Docker) | Cache directory for `rembg` ONNX models |
+| `MOTION_CACHE_BUCKET` | No | *(empty)* | Cloud Storage bucket name for shared 5-pose motion MP4 caching |
+| `MOTION_RESOLUTION` | No | `720p` | Output resolution for `Gemini Omni 1.2 Flash` motion videos |
+| `SMTP_HOST` / `EMAIL_ALLOWED_RECIPIENTS` | No | *(empty)* | Optional SMTP settings and recipient allowlist for outfit emails (falls back to client compose when unset) |
 
 ---
 
 ## 12. Offline Data Scripts & Testing
 
 ```bash
-# Offline live-bridge regression suite (no network or API keys required)
+# Offline regression suites (no network or API keys required)
 .venv/bin/python tests/test_live_bridge_offline.py
+.venv/bin/python tests/test_studio_offline.py
+.venv/bin/python tests/test_motion_offline.py
+.venv/bin/python tests/test_concurrency_fuzz.py
 
 # Playwright browser UI test for the share sheet (stubbed try-on)
 .venv/bin/pip install playwright

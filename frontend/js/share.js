@@ -382,7 +382,7 @@
     const btn = $("share-email-btn");
     const to = String(toOverride !== undefined ? toOverride : input ? input.value : "").trim();
     if (!EMAIL_RE.test(to)) {
-      say("올바른 이메일 주소를 입력해 주세요. (예: dulee@google.com)");
+      say("올바른 이메일 주소를 입력해 주세요. (예: user@example.com)");
       if (input) input.focus();
       return;
     }

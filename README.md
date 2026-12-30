@@ -17,15 +17,18 @@ Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · 
 
 **한국어** &nbsp;|&nbsp; [English](README.en.md)
 
-[개요](#1-개요) &nbsp;·&nbsp; [화면 미리보기](#2-화면-미리보기) &nbsp;·&nbsp; [아키텍처](#3-아키텍처) &nbsp;·&nbsp; [보안·프라이버시](#5-보안-프라이버시-및-민감정보-보호) &nbsp;·&nbsp; [로컬 실행](#8-빠른-시작-로컬-실행) &nbsp;·&nbsp; [Cloud Run 배포](#9-google-cloud-run-배포)
+[개요](#1-개요) &nbsp;·&nbsp; [실화면 데모 영상](#2-실화면-데모-영상-및-화면-미리보기) &nbsp;·&nbsp; [아키텍처](#3-아키텍처) &nbsp;·&nbsp; [보안·프라이버시](#5-보안-프라이버시-및-민감정보-보호) &nbsp;·&nbsp; [로컬 실행](#8-빠른-시작-로컬-실행) &nbsp;·&nbsp; [Cloud Run 배포](#9-google-cloud-run-배포)
 
 </div>
 
 <br/>
 
 <p align="center">
-  <img src="docs/assets/screens/01-hero-stage.png" alt="Atelier Gemini 메인 360도 피팅 스테이지" width="100%" />
+  <a href="docs/assets/demos/01-tryon-motion.mp4">
+    <img src="docs/assets/demos/01-tryon-motion.webp" alt="Atelier Gemini 2K 멀티 레이어 피팅 및 5종 포즈·360도 모션 데모" width="100%" />
+  </a>
 </p>
+<p align="center"><em>Atelier Gemini v15.0.0 실화면 데모 — 2K 멀티 레이어 피팅과 Gemini Omni 1.2 Flash 5종 포즈·360° 회전 (클릭하면 720p30 MP4 원본을 열 수 있습니다)</em></p>
 
 > [!NOTE]
 > Google Cloud의 최신 생성형 AI(Vertex AI 및 Gemini Live API)로 구축한 풀스택 레퍼런스 데모 애플리케이션입니다. Google이 공식 지원하는 상용 제품이 아니며, 기본 내장된 샘플 옷장의 브랜드명·가격·링크는 데모 참고용 데이터입니다.
@@ -38,7 +41,9 @@ Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · 
 ## 목차
 
 1. [개요](#1-개요)
-2. [화면 미리보기](#2-화면-미리보기)
+2. [실화면 데모 영상 및 화면 미리보기](#2-실화면-데모-영상-및-화면-미리보기)
+   - [2.1 핵심 기능 데모 영상 (클릭 시 720p30 MP4)](#21-핵심-기능-데모-영상-클릭-시-720p30-mp4)
+   - [2.2 데스크톱 · 모바일 화면 스크린샷](#22-데스크톱--모바일-화면-스크린샷)
 3. [아키텍처](#3-아키텍처)
    - [3.1 전체 시스템 아키텍처](#31-전체-시스템-아키텍처)
    - [3.2 2K 가상 피팅 및 Fail-Closed Visual QA 파이프라인](#32-2k-가상-피팅-및-fail-closed-visual-qa-파이프라인)
@@ -83,78 +88,126 @@ Gemini Live 1 · Nano Banana 3 · Gemini Omni 1.2 Flash · Gemini 4 Hydrogen · 
 
 ---
 
-## 2. 화면 미리보기
+## 2. 실화면 데모 영상 및 화면 미리보기
 
-### 데스크톱 메인 스테이지 (남성 · 여성 멀티 슬롯 피팅)
+### 2.1 핵심 기능 데모 영상 (클릭 시 720p30 MP4)
+
+아래 3편의 데모는 운영 중인 Atelier Gemini v15.0.0 실제 화면을 녹화한 영상입니다. 미리보기 애니메이션을 클릭하면 720p 30fps MP4 원본으로 확인할 수 있습니다.
+
+#### 1) 2K 멀티 레이어 가상 피팅 & Gemini Omni 5종 포즈·360° 모션
 
 <p align="center">
-  <img src="docs/assets/screens/01-hero-stage.png" alt="남성 4종 레이어링 2K 피팅" width="100%" />
+  <a href="docs/assets/demos/01-tryon-motion.mp4">
+    <img src="docs/assets/demos/01-tryon-motion.webp" alt="2K 멀티 레이어 피팅 및 5종 포즈·360도 회전 데모" width="100%" />
+  </a>
 </p>
-<p align="center"><em>카멜 코트(오픈) + 그레이 캐시미어 터틀넥 + 차콜 수트 팬츠 + 스웨이드 로퍼 4종 동시 2K 피팅 (lake 배경)</em></p>
+<p align="center"><em>파리 트렌치 시크 룩 → 360° 회전 · 워킹 · 뒤돌아보기 · 옆선 5종 포즈 전환 → 클래식 트위드 룩 즉시 전환 (<a href="docs/assets/demos/01-tryon-motion.mp4">HD MP4 보기</a>)</em></p>
+
+#### 2) 나만의 옷 디자인 스튜디오 (트렌드 · AI 시안 4장 · 직접 그리기 · 음성 수정 · 착장 & 공유)
 
 <p align="center">
-  <img src="docs/assets/screens/02-womens-fitting.png" alt="여성 5종 멀티 슬롯 2K 피팅" width="100%" />
+  <a href="docs/assets/demos/02-design-studio.mp4">
+    <img src="docs/assets/demos/02-design-studio.webp" alt="디자인 스튜디오 트렌드, 크로키 드로잉, 라이브 수정, 착장 및 공유 데모" width="100%" />
+  </a>
 </p>
-<p align="center"><em>아이보리 트위드 재킷 + 크림 터틀넥 + 아이보리 와이드 팬츠 + 블랙 슬링백 + 에토프 백 5종 동시 피팅 (pearl 배경)</em></p>
+<p align="center"><em>2027 트렌드 컬러·디자인 선택 → Nano Banana 3 시안 4장 생성 → 빈 크로키 직접 드로잉·핀 코멘트 → 라이브 스타일리스트 보트넥 수정 → 실제 옷 2K 착장 · 360° 회전 · 스케치 포함 공유 (<a href="docs/assets/demos/02-design-studio.mp4">HD MP4 보기</a>)</em></p>
 
-### 실시간 라이브 스타일리스트 · 아바타 위저드
+#### 3) Gemini Live 1 스타일리스트 · 예산 지키기 & 파리 테라스 배경 전환
+
+<p align="center">
+  <a href="docs/assets/demos/03-live-stylist-budget.mp4">
+    <img src="docs/assets/demos/03-live-stylist-budget.webp" alt="라이브 스타일리스트 예산 지키기 검색 및 커스텀 파리 배경 전환 데모" width="100%" />
+  </a>
+</p>
+<p align="center"><em>"예산 50만원 안에서 파리 저녁 모임 블랙 드레스 찾아 입혀줘" → 예산 검증된 실제 상품(COS 220,000원) 착장 → "파리 에펠탑 테라스 배경으로 바꿔줘" 실시간 배경 생성 (<a href="docs/assets/demos/03-live-stylist-budget.mp4">HD MP4 보기</a>)</em></p>
+
+---
+
+### 2.2 데스크톱 · 모바일 화면 스크린샷
+
+#### 메인 스테이지 (2K 멀티 슬롯 피팅 & 5종 포즈 바)
 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/assets/screens/03-live-stylist.png" alt="Gemini Live 1 스타일리스트 패널" width="100%" />
-      <p align="center"><em>Gemini Live 1 음성·텍스트 스타일리스트 및 상품 카드 연동</em></p>
+      <img src="docs/assets/screens/01-hero-stage.png" alt="파리 트렌치 시크 룩 2K 피팅" width="100%" />
+      <p align="center"><em>버터 옐로 트렌치코트 + 크림 터틀넥 + 아이보리 와이드 팬츠 2K 피팅 및 5종 포즈 바</em></p>
     </td>
     <td width="50%">
-      <img src="docs/assets/screens/04-avatar-wizard.png" alt="내 마네킹 및 프로필 설정" width="100%" />
-      <p align="center"><em>내 마네킹(프로필·선호 브랜드/컬러·3단계 촬영·샘플 모델)</em></p>
+      <img src="docs/assets/screens/02-womens-fitting.png" alt="클래식 트위드 룩 2K 피팅" width="100%" />
+      <p align="center"><em>아이보리 트위드 재킷 + 핑크 오간자 블라우스 + 블랙 플리츠 스커트 2K 피팅</em></p>
     </td>
   </tr>
 </table>
 
-### 트렌드 탐색 · 아이템별 AI 사이즈 추천
+#### 디자인 스튜디오 (트렌드 시안 4장 · 빈 크로키 드로잉 & 핀 코멘트)
 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/assets/screens/05-trends.png" alt="실시간 트렌드 탐색" width="100%" />
-      <p align="center"><em>Google Search 그라운딩 기반 트렌드 분석 및 팩샷 자동 생성</em></p>
+      <img src="docs/assets/screens/03-design-studio-trends.png" alt="디자인 스튜디오 AI 시안 4장" width="100%" />
+      <p align="center"><em>2027 트렌드 기반 Nano Banana 3 시안 4장 비교</em></p>
     </td>
     <td width="50%">
-      <img src="docs/assets/screens/06-detail-size.png" alt="착장 상세 및 AI 사이즈 추천" width="100%" />
-      <p align="center"><em>착장 상세 카드 및 아이템별 1:1 맞춤 사이즈 추천</em></p>
+      <img src="docs/assets/screens/04-design-studio-draw.png" alt="디자인 스튜디오 직접 그리기 및 핀 코멘트" width="100%" />
+      <p align="center"><em>빈 크로키 위 팔레트 드로잉과 번호 핀 코멘트 수정 요청</em></p>
     </td>
   </tr>
 </table>
 
-### SNS 공유 시트 · 상품 가져오기 · 앱 내 기술 구성
+#### 라이브 스타일리스트(예산 지키기) · 아바타 위저드
 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/assets/screens/07-share-sheet.png" alt="SNS 공유 시트" width="100%" />
-      <p align="center"><em>클라이언트 사이드 4:5 피드 / 9:16 스토리 공유 시트</em></p>
+      <img src="docs/assets/screens/05-live-stylist.png" alt="Gemini Live 1 스타일리스트 및 예산 검증 상품 카드" width="100%" />
+      <p align="center"><em>Gemini Live 1 실시간 스타일리스트와 예산 상한 검증 상품 카드</em></p>
     </td>
     <td width="50%">
-      <img src="docs/assets/screens/09-import-sheet.png" alt="상품 가져오기 시트" width="100%" />
-      <p align="center"><em>이미지 붙여넣기·URL·키워드 검색·크롬 확장 안내</em></p>
+      <img src="docs/assets/screens/06-avatar-wizard.png" alt="내 마네킹 및 프로필 설정" width="100%" />
+      <p align="center"><em>내 마네킹(프로필·선호 브랜드/컬러·외형 기억·3단계 촬영)</em></p>
     </td>
   </tr>
 </table>
 
-<p align="center">
-  <img src="docs/assets/screens/08-tech-architecture.png" alt="앱 내 Google Cloud 기술 구성 모달" width="88%" />
-</p>
-<p align="center"><em>헤더 브랜드 버튼에서 확인할 수 있는 앱 내 Google Cloud 아키텍처 뷰</em></p>
+#### 아이템별 AI 사이즈 추천 · 스케치 포함 SNS 공유 시트
 
-### 모바일 PWA (390×844)
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/screens/07-detail-size.png" alt="착장 상세 및 AI 사이즈 추천" width="100%" />
+      <p align="center"><em>착장 상세 카드 및 브랜드별 1:1 맞춤 사이즈 추천</em></p>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/screens/08-share-sheet.png" alt="스케치 포함 SNS 공유 시트" width="100%" />
+      <p align="center"><em>내 스케치 포함 클라이언트 사이드 4:5 피드 / 9:16 스토리 공유 시트</em></p>
+    </td>
+  </tr>
+</table>
+
+#### 상품 가져오기 · 앱 내 Google Cloud 기술 구성 (v15)
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/screens/10-import-sheet.png" alt="상품 가져오기 시트" width="100%" />
+      <p align="center"><em>이미지 붙여넣기·URL·키워드 검색·크롬 확장 v1.3.0 안내</em></p>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/screens/09-tech-architecture.png" alt="앱 내 Google Cloud 기술 구성 모달" width="100%" />
+      <p align="center"><em>Gemini Omni 1.2 Flash · Cloud Storage 캐시가 반영된 앱 내 아키텍처 뷰</em></p>
+    </td>
+  </tr>
+</table>
+
+#### 모바일 PWA (390×844)
 
 <p align="center">
-  <img src="docs/assets/screens/10-mobile-stage.png" alt="모바일 풀스크린 피팅 스테이지" width="38%" />
+  <img src="docs/assets/screens/11-mobile-stage.png" alt="모바일 풀스크린 피팅 스테이지 및 5종 포즈 바" width="38%" />
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/assets/screens/11-mobile-closet.png" alt="모바일 옷장 드로어" width="38%" />
+  <img src="docs/assets/screens/12-mobile-closet.png" alt="모바일 옷장 드로어" width="38%" />
 </p>
-<p align="center"><em>모바일 풀스크린 피팅 스테이지(좌) 및 옷장 드로어(우)</em></p>
+<p align="center"><em>모바일 풀스크린 피팅 스테이지·5종 포즈 바(좌) 및 옷장 드로어(우)</em></p>
 
 ---
 
@@ -180,7 +233,9 @@ flowchart LR
         MW["보안 헤더 / CSP<br/>IP Rate Limit (1200/10m)"]
         REST["REST API<br/>/api/* · /extension.zip"]
         WSB["Live WebSocket Bridge<br/>/ws/live · 세션 재개 · 60s 유예"]
-        AI["fashion_ai.py<br/>피팅 · QA 게이트 · 트렌드 · 사이즈"]
+        AI["fashion_ai.py<br/>피팅 · QA 게이트 · 예산 · 트렌드 · 사이즈"]
+        STU["design_studio.py<br/>트렌드 보드 · 시안 · 드로잉 수정"]
+        MOT["motion.py<br/>5종 포즈 · 360° 크로마키 · GCS 캐시"]
         RAG["fashion_knowledge.py<br/>174 Notes · 768-dim float16"]
         WF["web_fetch.py<br/>SSRF 방어 + DNS IP 피닝"]
         WX["weather.py<br/>15분 TTL 캐시"]
@@ -189,9 +244,12 @@ flowchart LR
         MW --> REST
         MW --> WSB
         REST --> AI
+        REST --> STU
+        REST --> MOT
         REST --> WF
         REST --> WX
         WSB --> AI
+        WSB --> STU
         WSB --> RAG
         AI --> IMG
         AI --> WF
@@ -199,11 +257,13 @@ flowchart LR
 
     subgraph GCP["Google Cloud AI 및 외부 서비스"]
         NB3["Vertex AI<br/>gemini-nano-banana-3 (2K)"]
+        OMNI["Vertex AI<br/>gemini-omni-1.2-flash (720p)"]
         HYD["Vertex AI<br/>gemini-4-hydrogen"]
         HEL["Vertex AI<br/>gemini-helium"]
         NEO["Vertex AI<br/>gemini-4-neon (폴백)"]
         EMB["Vertex AI<br/>gemini-embedding-2"]
         GS["Google Search Grounding"]
+        GCS["Cloud Storage<br/>MOTION_CACHE_BUCKET"]
         LIVE["Gemini Developer API v1beta<br/>gemini-live-1"]
         SM["Secret Manager<br/>GEMINI_API_KEY"]
         METEO["Open-Meteo API"]
@@ -215,6 +275,10 @@ flowchart LR
     WEB -- "WSS /ws/live" --> MW
 
     AI --> NB3
+    STU --> NB3
+    STU --> HEL
+    MOT --> OMNI
+    MOT --> GCS
     AI --> HYD
     AI --> HEL
     AI --> NEO
@@ -284,7 +348,7 @@ sequenceDiagram
     participant T as 백그라운드 워커 (검색·RAG·배경)
 
     U->>B: WSS /ws/live 연결 + hello(sid, closet, profile, worn, weather)
-    B->>G: client.aio.live.connect(Aoede, ko-KR, resumption handle, 9 tools)
+    B->>G: client.aio.live.connect(Aoede, ko-KR, resumption handle, 13 tools)
     G-->>B: 세션 오픈 + session_resumption_update
     B-->>U: ready(model, sid)
 
@@ -391,7 +455,8 @@ flowchart TD
 
 | 상수 | 모델 ID | 엔드포인트 / 리전 | 용도 |
 |---|---|---|---|
-| `IMAGE_PRIMARY_MODEL` | `gemini-nano-banana-3` | Vertex AI (`global`) | 2K 마네킹 생성, 멀티 레이어 피팅, 360° 각도/포즈, 커스텀 배경, 스튜디오 팩샷 |
+| `IMAGE_PRIMARY_MODEL` | `gemini-nano-banana-3` | Vertex AI (`global`) | 2K 마네킹 생성, 멀티 레이어 피팅, 360° 각도/포즈, 디자인 스튜디오 시안/수정/상품 컷, 커스텀 배경, 스튜디오 팩샷 |
+| `MOTION_MODEL` | `gemini-omni-1.2-flash` | Vertex AI (`global`) | 1장 착장 이미지 기반 5종 포즈(`idle`, `turn`, `walk`, `glance`, `side`) 720p 영상 및 크로마키 합성 |
 | `TEXT_PRIMARY_MODEL` | `gemini-4-hydrogen` | Vertex AI (`global`) | 트렌드 분석, 복합 추론, URL/메타데이터 보강, 브랜드 사이즈 추천 |
 | `TEXT_FAST_MODEL` | `gemini-helium` | Vertex AI (`global`) | Visual QA 게이트, 의류 탐지(bbox), 머리 영역 탐지, 상품 검색, 최신 뉴스 요약 |
 | `TEXT_FALLBACK_MODELS` | `gemini-helium`, `gemini-4-neon` | Vertex AI (`global`) | 텍스트 JSON 호출 장애 시 순차 폴백 |
@@ -445,7 +510,7 @@ flowchart TD
 | `GET` | `/` | - | 메인 SPA HTML (`frontend/index.html`) |
 | `GET` | `/api/health` | - | 서비스 버전(`15.0.0`), 활성 모델(`image`, `motion`, `text`, `live`), 기능 플래그 반환 |
 | `GET` | `/api/weather` | 적용 | 서울 강남 실시간 날씨 및 스타일링 팁 (Open-Meteo, 15분 캐시) |
-| `GET` | `/api/catalog` | - | 샘플 모델 6종(`model_host`·`model_muse` 포함), 의류 39종, 사전 렌더링 3벌 추천 코디 `presets` 6종, `motion`, `extension_origin`, `public_app_url`, `has_mobile_qr` |
+| `GET` | `/api/catalog` | - | 샘플 모델 6종(`model_host`·`model_muse` 포함), 의류 39종, 사전 렌더링 추천 코디 `presets` 12종(남성 6·여성 6), `motion`, `extension_origin`, `public_app_url`, `has_mobile_qr` |
 | `POST` | `/api/person` | 적용 | 원본 사진 분석 및 투명 누끼 생성 (`multipart/form-data`) |
 | `POST` | `/api/avatar/create` | 적용 | 전신 마네킹(`mannequin`) 또는 원본(`original`) 생성 (정면/좌/우, 키·몸무게) |
 | `POST` | `/api/import/detect` | 적용 | 이미지 파일 또는 URL에서 착용 아이템 탐지(최대 4개) + 메타데이터 보강 (차단 URL은 검색 폴백) |
@@ -467,7 +532,7 @@ flowchart TD
 ### WebSocket `/ws/live` 메시지 프로토콜
 
 - **클라이언트 → 서버**: `hello` (최초 핸드셰이크, 15초 타임아웃, 최대 256 KB), `audio` (base64 16 kHz PCM), `video` (base64 JPEG), `context` (프로필·옷장·착장·날씨·사이즈·저장 룩 동기화), `fitted` (`ok: bool`), `text` (최대 600자), `stop`
-- **서버 → 클라이언트**: `ready` (`model`, `sid`), `audio` (base64 24 kHz PCM), `transcript` (`role`: `user` | `stylist`), `status`, `notice`, `import_and_wear`, `search_done`, `try_on`, `take_off`, `item_info`, `rotate_avatar`, `backdrop`, `backdrop_status`, `save_look`, `share_look`, `interrupted`, `turn_complete`, `error`
+- **서버 → 클라이언트**: `ready` (`model`, `sid`), `audio` (base64 24 kHz PCM), `transcript` (`role`: `user` | `stylist`), `status`, `notice`, `import_and_wear`, `search_done`, `try_on`, `adjust_wearing`, `take_off`, `item_info`, `rotate_avatar`, `backdrop`, `backdrop_status`, `save_look`, `share_look`, `email_look`, `design`, `interrupted`, `turn_complete`, `error`
 
 ---
 
@@ -483,9 +548,11 @@ atelier-gemini/
 ├── .dockerignore / .gcloudignore   # 컨테이너 빌드·배포 제외 목록
 ├── LICENSE                         # Apache 2.0
 ├── README.md / README.en.md        # 한국어 / 영문 문서
-├── docs/assets/screens/            # README용 데스크톱·모바일 스크린샷
+├── docs/assets/
+│   ├── demos/                      # README용 실화면 데모 (Animated WebP + 720p30 MP4)
+│   └── screens/                    # README용 v15 데스크톱·모바일 스크린샷 (12종)
 ├── backend/
-│   ├── config.py                   # 환경 변수, 모델 ID, 슬롯 정의, 5개 모델·39개 의류 카탈로그
+│   ├── config.py                   # 환경 변수, 모델 ID, 슬롯 정의, 6개 모델·39개 의류·추천 코디 12종
 │   ├── main.py                     # FastAPI 앱, 보안 미들웨어, Rate Limit, REST/WS 라우트, /extension.zip
 │   ├── data/
 │   │   ├── mens_closet.json        # 남성 샘플 의류 11종 메타데이터
@@ -493,9 +560,10 @@ atelier-gemini/
 │   │   └── fashion_knowledge.npy   # 174×768 float16 정규화 임베딩 벡터
 │   └── services/
 │       ├── auth.py                 # Vertex AI(ADC/gcloud) 및 Gemini API 키(env/Secret Manager) 인증
-│       ├── design_studio.py        # 트렌드 보드, 시안, 수정, 시안 → 옷
-│       ├── fashion_ai.py           # 마네킹, 피팅, Visual QA, 360°, 사이즈, 트렌드, 검색, 배경 생성
-│       ├── live_bridge.py          # Gemini Live 1 WebSocket 브리지, 세션 재개, 13개 툴, 의도 가드
+│       ├── design_studio.py        # 트렌드 보드, AI 시안 4장, 드로잉/코멘트/음성 수정, 시안 → 실제 옷
+│       ├── fashion_ai.py           # 마네킹, 피팅, Visual QA, 예산 파서·검증, 360°, 사이즈, 트렌드, 검색, 배경
+│       ├── live_bridge.py          # Gemini Live 1 WebSocket 브리지, 세션 재개, 13개 툴, 의도·예산 가드
+│       ├── motion.py               # Gemini Omni 1.2 Flash 5종 포즈 생성, 크로마키 메타데이터, GCS 캐시
 │       ├── fashion_knowledge.py    # 하이브리드 RAG 검색 (임베딩 + 2-gram + 성별 보정)
 │       ├── imaging.py              # 이미지 검증, 격리 ProcessPool rembg, 엣지 색 정화
 │       ├── web_fetch.py            # SSRF 방어 + DNS IP 피닝 HTTPS 페처, JSON-LD/OG 파싱
@@ -510,13 +578,17 @@ atelier-gemini/
 │   │   ├── app.js                  # 상태 관리, IndexedDB, 360° 드래그, 위저드, UI 컨트롤러
 │   │   ├── live.js                 # LiveStylist WebSocket 클라이언트, 재접속, 마이크/카메라, RMS 미터
 │   │   ├── mic-worklet.js          # 오디오 스레드 16 kHz 모노 PCM 리샘플러 (80 ms)
-│   │   ├── studio.js               # 디자인 스튜디오 화면(그리기·코멘트·버전)
-│   │   └── share.js                # Canvas 기반 SNS 4:5 / 9:16 공유 이미지 생성기
+│   │   ├── motion.js               # 5종 포즈·360° WebGL 크로마키 실시간 재생기
+│   │   ├── studio.js               # 디자인 스튜디오 화면(트렌드·시안·팔레트 드로잉·핀 코멘트·버전)
+│   │   └── share.js                # Canvas 기반 SNS 4:5 / 9:16 공유 이미지 생성기 (스케치 포함 지원)
 │   └── assets/
-│       ├── models/                 # 샘플 모델 5종 (기본 캐릭터 1 + 여성 모델 4)
+│       ├── models/                 # 샘플 모델 6종
 │       ├── garments/               # 샘플 의류 39종 (남성 11, 여성 22, 공용 6)
+│       ├── presets/                # 사전 렌더링 추천 코디 12종
+│       ├── studio/                 # 디자인 스튜디오 남·여 크로키 및 배경
+│       ├── motion/                 # 기본 모델 인사 모션 및 메타데이터
 │       ├── cut/                    # 사전 생성 투명 WebP 누끼 및 boxes.json
-│       ├── host/                   # 기본 캐릭터 72프레임 360° 스핀 WebP + spin.json
+│       ├── host/                   # 72프레임 360° 스핀 WebP + spin.json
 │       ├── gcp/                    # 아키텍처 모달용 Google Cloud SVG 아이콘
 │       ├── *_wide.jpg / *_tall.jpg # 5종 배경 (terrace, lake, pearl, skyline, pink)
 │       ├── intro_wide.mp4 / .jpg   # 데스크톱 오프닝 영상·포스터
@@ -532,7 +604,10 @@ atelier-gemini/
 │   ├── generate_assets.py          # 샘플 의류 팩샷 및 투명 누끼 재생성
 │   └── build_fashion_knowledge.py  # 패션 지식 메모 및 임베딩 벡터 재생성
 └── tests/
-    ├── test_live_bridge_offline.py # 오프라인 회귀 테스트 (네트워크·API 불필요)
+    ├── test_live_bridge_offline.py # 오프라인 라이브 브리지·툴·의도 가드 회귀 테스트
+    ├── test_studio_offline.py      # 오프라인 예산 지키기·디자인 스튜디오 회귀 테스트
+    ├── test_motion_offline.py      # 오프라인 5종 모션·크로마키·캐시 테스트
+    ├── test_concurrency_fuzz.py    # 상태기계 동시성·레이스 퍼징 테스트
     ├── test_share_ui.py            # Playwright 브라우저 SNS 공유 UI 테스트 (stub)
     ├── test_e2e_live.py            # 라이브 2K 피팅·QA·SSRF·WS E2E 테스트
     └── test_live_conversation.py   # 라이브 음성/텍스트 대화 시나리오 테스트
@@ -691,6 +766,9 @@ gcloud run services update "${SERVICE}" \
 | `HOST` | 아니요 | `0.0.0.0` | `run_local.sh` 바인드 호스트 |
 | `PORT` | 아니요 | `8088` (Docker `8080`) | HTTP 서버 포트 |
 | `REMBG_HOME` | 아니요 | `/app/.rembg` (Docker) | `rembg` ONNX 모델 캐시 디렉터리 |
+| `MOTION_CACHE_BUCKET` | 아니요 | *(없음)* | 5종 모션 MP4를 공유 캐시할 Cloud Storage 버킷 이름 |
+| `MOTION_RESOLUTION` | 아니요 | `720p` | `Gemini Omni 1.2 Flash` 모션 영상 출력 해상도 |
+| `SMTP_HOST` / `EMAIL_ALLOWED_RECIPIENTS` | 아니요 | *(없음)* | 착장 이메일 발송용 SMTP 설정 및 허용 수신자 목록 (미설정 시 브라우저 작성 창으로 폴백) |
 
 ---
 
@@ -704,6 +782,12 @@ gcloud run services update "${SERVICE}" \
 
 # 예산 해석·초과 상품 거절, 디자인 스튜디오 의도·수정·API 검증
 .venv/bin/python tests/test_studio_offline.py
+
+# 5종 모션 크로마키·캐시·폴백 검증
+.venv/bin/python tests/test_motion_offline.py
+
+# 상태기계 동시성·레이스 컨디션 퍼징 검증
+.venv/bin/python tests/test_concurrency_fuzz.py
 ```
 
 ### 브라우저 UI 테스트 (Playwright)
