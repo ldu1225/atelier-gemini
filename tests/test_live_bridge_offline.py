@@ -208,7 +208,7 @@ async def main():
     ok("정상 응답이에요." in "".join(m["text"] for m in ws.out[out_int:] if m["type"] == "transcript"), "인터럽트 후 다음 턴 정상 출력")
     # persona & anti-refusal rules present in system instruction
     inst = L._instruction({}, {}, {}, [], {}, [], {})
-    ok("빈말·아부는 절대 하지 않습니다" in inst and "시착 거절 절대 금지" in inst and "<function_calls>" in inst and "browse_items" in inst and "OO 스타일" in inst, "직설 첨언·거절금지·보기전용·정품브랜드 지시 포함")
+    ok("빈말·아부는 절대 하지 않습니다" in inst and "시착 거절 절대 금지" in inst and "<function_calls>" not in inst and "꺾쇠 태그" in inst and "browse_items" in inst and "OO 스타일" in inst, "직설 첨언·거절금지·보기전용·정품브랜드 지시 포함")
     # browse-only intent & multi-item count helpers
     for yb in ("입히진 말고 보여주기만 해 봐.", "입히지 말고 리스트만 보여줘", "미우미우 가방을 좀 몇 개 보고 싶어.", "여러 개 알려줘", "후보 비교해 줘"):
         ok(L.wants_browse_only(yb) and not L.wants_try_on(yb), f"보기 전용 감지: {yb}")

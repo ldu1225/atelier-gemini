@@ -3881,7 +3881,7 @@
   function line(role, text) {
     const prevRaw = lastLine && lastLine.className === role ? lastLine.raw : "";
     const nextRaw = prevRaw + text;
-    const display = inDigits(role === "stylist" ? stripLeakedMarkup(nextRaw).replace(/([가-힣][.!?])(?=[가-힣])/g, "$1 ") : nextRaw).trim();
+    const display = inDigits(role === "stylist" ? stripLeakedMarkup(nextRaw).replace(/\*\*|__/g, "").replace(/([가-힣][.!?])(?=[가-힣])/g, "$1 ") : nextRaw).trim();
     if (!lastLine || lastLine.className !== role) {
       if (!display && role === "stylist") {
         lastLine = el("p", { class: role, hidden: true });

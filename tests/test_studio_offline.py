@@ -258,6 +258,70 @@ async def bridge() -> None:
     ok(len(b.ws_out) == n + 1 and b.ws_out[-1]["action"] == "edit", "모델이 툴을 빼먹어도 한 번만 수정")
 
 
+async def talk_without_action() -> None:
+    """The stylist said it would look and called nothing (or printed a broken tag): the search still happens, once."""
+    from google.genai import types
+
+    say = lambda t: types.LiveServerContent(output_transcription=types.Transcription(text=t))  # noqa: E731
+    hear = lambda t: types.LiveServerContent(input_transcription=types.Transcription(text=t))  # noqa: E731
+    done = types.LiveServerContent(turn_complete=True)
+
+    def fresh() -> tuple[Any, list[str], list[Any]]:
+        b = L._Bridge(type("WS", (), {"send_json": None})(), {"profile": {"gender": "여성"}})  # type: ignore[arg-type]
+        told: list[str] = []
+        started: list[Any] = []
+
+        async def quiet(*_: Any, **__: Any) -> bool:
+            return True
+
+        async def tell(text: str, still: Any = None) -> None:
+            if not still or still():
+                told.append(text)
+
+        b._ws_send = b._write = quiet
+        b._tell = tell
+        b._start_search = lambda call, args, wear=True: (started.append((args["items"], wear)), {"status": "ok"})[1]
+        return b, told, started
+
+    async def turn(b: Any, heard: str, said: str) -> None:
+        if heard:
+            await b._on_content(hear(heard))
+        await b._on_content(say(said))
+        await b._on_content(done)
+        await asyncio.sleep(0)
+
+    b, told, started = fresh()
+    await turn(b, "거기에 어울리는 바지도 찾아서 입혀줘", "네, 바로 입혀 드릴게요.\n<function_calls>")
+    ok(len(started) == 1 and started[0][1] and started[0][0][0]["query"] == "여성 바지" and not told, f"어울리는 바지: 도구 태그만 나와도 검색 {started}")
+
+    look = "이런 비슷한 룩을 원하긴 하지만 내 예산은 1,000,000원밖에 없어. 좀 잘 찾아볼래?"
+    b, told, started = fresh()
+    b.worn = L._clean_worn([{"id": "d", "slot": "dress", "name": "블랙 새틴 드레스", "brand": "Dior", "category": "dress", "price": "9,000,000원"}])
+    await turn(b, look, "백만 원 안에서 맞춰 볼게요. 검색 결과를 확인해 보세요.")
+    ok(len(told) == 1 and "browse_items" in told[0] and not started, "말만 하면 실제로 실행하라고 한 번 요청")
+    await turn(b, "", "네, 찾아보겠습니다.")
+    ok(started == [([{"query": "여성 블랙 새틴 드레스", "category": "dress"}], False)], f"그래도 말만 하면 직접 검색 {started}")
+    await turn(b, "", "골라 봤어요.")
+    ok(len(started) == 1 and len(told) == 1, "두 번 검색하지 않음")
+
+    b, told, started = fresh()
+    await turn(b, look, "맞춰 볼게요.")
+    await b._run_tool(types.FunctionCall(id="x", name="browse_items", args={"items": [{"query": "여성 드레스", "category": "dress"}]}))
+    await turn(b, "", "찾는 중이에요.")
+    ok(len(started) == 1, "요청을 받고 실행했으면 끼어들지 않음")
+
+    for heard, said, why in (
+        ("이런 룩 좀 찾아볼래?", "어떤 자리에 입으실 건가요?", "되묻는 답"),
+        ("이 재킷 어때?", "어깨선이 좋네요.", "감상 질문"),
+        ("내년 트렌드 좀 찾아봐", "내년엔 파란색이에요.", "트렌드 질문"),
+        ("배경 좀 골라 줘", "해변이 좋겠어요.", "배경"),
+        ("고마워 다음에 또 찾아올게", "언제든 오세요.", "인사"),
+    ):
+        b, told, started = fresh()
+        await turn(b, heard, said)
+        ok(not told and not started, f"끼어들지 않음: {why}")
+
+
 async def budget_steps_once() -> None:
     """'50만원 더' is one step, however often the same sentence is read, even while its transcript is still growing."""
     from google.genai import types
@@ -460,6 +524,7 @@ def main() -> int:
     asyncio.run(budget_in_session())
     asyncio.run(budget_across_turns())
     asyncio.run(budget_steps_once())
+    asyncio.run(talk_without_action())
     print("RESULT", "ALL PASS" if not bad else f"FAILED {json.dumps(bad, ensure_ascii=False)}")
     return int(bool(bad))
 

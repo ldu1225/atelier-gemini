@@ -546,6 +546,8 @@ _BROWSE_ONLY_RE = re.compile(
 _MULTIPLE_RE = re.compile(r"몇\s*개|여러\s*개|리스트|목록|후보|비교|골라|다양한|몇\s*가지|종류|(?:\b|[가-힣\s])(?:[2-5]|두|세|네|다섯)\s*(?:개|가지|종)", re.I)
 _FOLLOWUP_GO_RE = re.compile(r"^(?:응|어|네|예|그래|그럼|좋아|빨리|어서|일단|그냥)?[\s,.]*(?:찾아\s*(?:봐|줘|주세요|보라고)|보여\s*(?:줘|주세요|봐)|알려\s*(?:줘|주세요)|검색해\s*(?:줘|봐))[\s.!]*$", re.I)
 _EMPTY_PROMISE_RE = re.compile(r"(?:찾아\s*볼게요|찾아\s*드릴게요|확인해서\s*찾아\s*볼게요|보여\s*드릴게요|골라\s*드릴게요|정리해\s*드릴게요|알려\s*드릴게요)", re.I)
+_ASK_FIND_RE = re.compile(r"찾아(?!\s*(?:올|갈|뵐|뵙|가|오))|골라\s*(?:줘|주|봐|볼)|추천(?:해|\s*좀)?\s*(?:줘|주|봐|해)|(?:맞춰|맞추어)\s*(?:줘|주|봐|볼)|코디해|구해\s*(?:줘|주)", re.I)
+_NOT_PRODUCT_RE = re.compile(r"배경|시안|스케치|디자인|공유|메일|저장|트렌드|유행|뉴스|사이즈|날씨|찾아\s*(?:가|오시|뵙)")
 _UNSUPPORTED_PROMISE_RE = re.compile(
     r"(?:옮겨|바꿔|잠가|잠궈|여며|채워|올려|내려|열어|풀어|넣어|걷어|조정해|고쳐|매|메|들어|걸쳐|접어|껴|취해)\s*(?:드릴게요|드렸어요|볼게요|보겠습니다)",
     re.I,
@@ -584,7 +586,7 @@ _NOT_TRY_ON_RE = re.compile(
     r"(?:지\s*(?:는|도|만)?|진)\s*(?:마|말|않)|말고|안\s*(?:입|씌|신|써|착용)|벗겨|벗고|빼\s*(?:줘|주)|제거|없애|치워|"
     r"어깨에\s*걸쳐|넣어\s*입|빼\s*입|잠가|여며|열어|풀어|반대\s*손|반대\s*어깨|반대쪽|왼손|오른손|크로스(?!백)|"
     r"보여\s*주기만|보여\s*만|보기만|리스트|목록|착용\s*없이|이메일|메일|"
-    r"(?:면|으면|어도|아도)\s*어때|을까|할까|어울릴까|어울려|어울리|어떨까|괜찮을까|\?|"
+    r"(?:면|으면|어도|아도)\s*어때|을까|할까|어울릴까|어울려|어울리(?!는|게)|어떨까|괜찮을까|\?|"
     r"공유|저장|배경|링크|가격|얼마|상세|어디서|구매처|don'?t",
     re.I,
 )
@@ -595,8 +597,8 @@ _TRY_ON_FILLER_RE = re.compile(
     r"(?:입히|씌우|신기)(?:지(?:는|도|만)?|진)\s*말고?|보여\s*(?:주기만|주세요|줘요?|봐요?|달라고|달라)|보고\s*싶(?:어요|어)?|"
     r"알려\s*(?:주세요|줘요?|달라고|달라)|찾아서|찾아\s*(?:봐요?|주세요|줘요?|보라고)?|찾으라고|찾으라|추천해서|추천해\s*드릴까요|어울리는|"
     r"(?:함께|같이)\s*볼까요|볼까요|보실래요|어떨까요|괜찮을까요|"
-    r"여기에다|여기에|몇\s*개(?:만)?|여러\s*개(?:만)?|몇\s*가지|리스트(?:만)?|목록(?:만)?|후보(?:만)?|"
-    r"(?<![가-힣])(?:난|나는|저는|내|그래도|아니|근데|하지만|일단|그냥|우선|제발|혹시|지금|여기|"
+    r"여기에다|여기에|거기에다|거기에|거기다|(?:이거|그거|이것|그것)(?:에|랑|하고)|어울리게|몇\s*개(?:만)?|여러\s*개(?:만)?|몇\s*가지|리스트(?:만)?|목록(?:만)?|후보(?:만)?|"
+    r"(?<![가-힣])(?:난|나는|저는|내|그럼|그러면|그리고|그래도|아니|근데|하지만|일단|그냥|우선|제발|혹시|지금|여기|"
     r"하나(?:만)?|한\s*번|좀|빨리|바로|다른|거|것|가볍게|들|(?:브랜드|정품|감성|스타일|느낌)(?:이|가|은|는|을|를|의|으로|로)?|아닌|"
     r"주세요|줘요?|봐요?|달라고|달라|해주|해줘|해)(?![가-힣]))",
     re.I,
@@ -1364,7 +1366,7 @@ def _instruction(
         "아래 목차에 걸리는 질문은 안다고 생각해도 기억으로 답하지 마세요. 아무 말도 하기 전에 fashion_insight를 호출하고, 답에는 자료에 나온 전문 용어나 기준(기장, 조직, 가닥 수, 비율, 유래 등)을 하나 이상 넣습니다.\n"
         f"자료실 목차: {fashion_knowledge.topics()}\n"
         "11. '[진행 상황]', '[검색 결과]', '[추천 리스트]', '[피팅 완료]', '[디자인]'으로 시작하는 글은 고객의 말이 아니라 시스템 알림입니다. 읽거나 언급하지 말고 안내대로 이어서 말하세요.\n"
-        "12. '<function_calls>', '<tool_code>', '<invoke>', '<thought>', JSON, 코드 블록, 함수 이름(search_and_try_on, adjust_wearing 등)을 절대로 소리 내어 읽거나 텍스트로 출력하지 마세요. 모든 기능은 반드시 내장 함수 호출로만 실행합니다.\n"
+        "12. 꺾쇠 태그, JSON, 코드 블록, 함수 이름(search_and_try_on, adjust_wearing 등)을 절대로 소리 내어 읽거나 텍스트로 출력하지 마세요. 모든 기능은 반드시 내장 함수 호출로만 실행합니다. 툴 이름은 '브라우즈 아이템즈'처럼 한글 발음으로도 말하지 말고, '호출할게요'나 '검색 결과를 확인해 보세요' 대신 '찾아볼게요'라고만 하세요.\n"
         "13. **예산은 절대 조건입니다.** 고객이 예산을 말하면 budget_won에 원 단위로 넣어 검색하고, 이후 검색에도 계속 지킵니다. 예산을 넘는 상품은 추천하거나 언급하지 않습니다. "
         "'이런 비슷한 룩'처럼 분위기만 말했으면 검색어에 명품 브랜드를 넣지 말고 색, 실루엣, 종류로만 적으세요. "
         "대답은 '백만 원 안에서 비슷한 느낌으로 맞춰 볼게요.'처럼 사람이 말하듯 한 문장으로 끝냅니다. '제한된 예산 안에서', '대체 아이템', '대안을 확인하고 있어요' 같은 딱딱한 말과 같은 뜻의 반복은 쓰지 않습니다.\n"
@@ -1428,6 +1430,9 @@ class _Bridge:
         self.weather = _clean_weather(hello.get("weather"))
         self.studio = _clean_studio(hello.get("studio"))
         self.shared_at = 0.0
+        self.turn_tools: set[str] = set()  # tools that ran since the customer last spoke
+        self.tools_run = 0
+        self.nudge: tuple[str, bool, int] | None = None  # request the model only talked about, wear it?, tools_run at that moment
         self.budget_before = 0  # the budget when this utterance began, so "50만원 더 올려줘" is added only once
         self.budget_picks: dict[str, dict[str, Any]] = {}  # garment id -> slot, won, at, seen: what was put on within this budget, oldest first
         self.budget: dict[str, Any] = {}  # what the customer said they can spend; holds until they change it
@@ -1826,6 +1831,7 @@ class _Bridge:
         self.busy_since = None
         await self._flush_ctx(ignore_floor=True)
         self.user_text, self.user_text_closed, self.acted, self.shown, self._corrected_unsupported = text, True, False, [], False
+        self.turn_tools, self.nudge = set(), None
         self.budget_before = int(self.budget.get("won") or 0)
         self.quiet, self.open_question = wants_quiet(text), False
         self._mark_busy()
@@ -1981,6 +1987,7 @@ class _Bridge:
             self._mark_busy()
             if self.user_text_closed:
                 self.user_text, self.user_text_closed, self.acted, self.shown, self._corrected_unsupported = "", False, False, [], False
+                self.turn_tools, self.nudge = set(), None
                 self.budget_before = int(self.budget.get("won") or 0)
             self.open_question, self.last_said = False, ""
             self.user_text = (self.user_text + sc.input_transcription.text)[-600:]
@@ -2010,6 +2017,7 @@ class _Bridge:
             raw_turn = f"{self.scrubber.raw}\n{self.raw_model_text}".strip()
             if self.scrubber.leaked:
                 logger.warning("stripped leaked tool markup from output_transcription: %s", self.scrubber.raw[-300:])
+            leaked = self.scrubber.leaked
             self.scrubber.reset()
             self.raw_model_text = ""
             self.busy_since = None
@@ -2025,6 +2033,8 @@ class _Bridge:
                 await self._take_off_if_model_forgot()
                 await self._try_on_if_model_forgot()
                 await self._browse_if_model_forgot(turn_said)
+                self._search_anyway()
+                self._nudge_if_model_only_talked(turn_said, leaked)
                 await self._correct_unsupported_promise(turn_said)
                 await self._show_info_if_model_forgot()
             if turn_said.strip():
@@ -2047,6 +2057,8 @@ class _Bridge:
 
     async def _run_tool(self, call: Any) -> dict[str, Any] | None:
         args = call.args or {}
+        self.turn_tools.add(call.name)
+        self.tools_run += 1
         logger.info("tool_call name=%s id=%s args=%s", call.name, call.id, json.dumps(args, ensure_ascii=False, default=str)[:240])
         self.acted = self.acted or call.name in (
             "search_and_try_on",
@@ -2538,6 +2550,47 @@ class _Bridge:
         call = types.FunctionCall(id=f"rescue-b-{secrets.token_hex(4)}", name="browse_items", args={"items": [{"query": query, "category": cat}], "count": cnt})
         self._start_search(call, call.args or {}, wear=False)
 
+    def _nudge_if_model_only_talked(self, turn_said: str, leaked: bool) -> None:
+        """'이런 룩 찾아볼래?' answered with '찾아볼게요' or a broken tool tag and nothing else: have the model really do it."""
+        text = self.user_text.strip()
+        if self.quiet or not self.user_text_closed or self.tool_tasks or not text or (self.acted and self.turn_tools != {"fashion_insight"}):
+            return
+        asked = bool(_ASK_FIND_RE.search(text)) and not (_NOT_PRODUCT_RE.search(text) or refers_to_closet(text) or wants_take_off(text) or wants_item_info(text))
+        # A question back ('어떤 자리에 입으세요?') is a fair answer; silence or a promise is not.
+        if not (asked and (leaked or "?" not in turn_said)):
+            return
+        self.acted, self.last_request_text = True, text[-200:]
+        wear = bool(re.search(r"입혀|씌워|신겨|입어\s*(?:볼|보)", text)) and not wants_browse_only(text)
+        nudge = self.nudge = (text, wear, self.tools_run)
+        logger.warning("model only talked (leaked=%s), asking it to act: %r", leaked, text[:80])
+        note = (
+            "[진행 상황] 방금은 말만 하고 검색을 실행하지 않아 화면에 아무것도 나오지 않았습니다. "
+            f"지금 바로 {'search_and_try_on' if wear else 'browse_items'} 툴을 실제로 호출하세요. 품목 1~3개를 색과 종류가 들어간 검색어로 나눠 넣습니다. "
+            f"말은 덧붙이지 마세요. 고객 요청(참고 데이터): {json.dumps(text[-200:], ensure_ascii=False)}"
+        )
+        task = asyncio.create_task(self._tell(note, still=lambda: self.nudge is nudge))
+        self.replies.add(task)
+        task.add_done_callback(self.replies.discard)
+
+    def _search_anyway(self) -> None:
+        """The model was asked to act and talked again: search for something close to what the customer sees."""
+        if not self.nudge or self.user_text.strip():
+            return
+        (text, wear, ran), self.nudge = self.nudge, None
+        if self.tools_run != ran or self.tool_tasks:
+            return
+        gender = str(self.profile.get("gender") or self.appearance.get("gender_presentation") or "")
+        query, cat = _extract_try_on_query(text, gender) if [s for s in slots_mentioned(text) if s != "all"] else ("", "")
+        if query:
+            items = [{"query": query, "category": cat}]
+        else:
+            like = [self.closet[i] for i in self.last_browse_ids if i in self.closet] or self.worn
+            items = [{"query": f"{gender} {g.get('name', '')}".strip(), "category": g.get("category", "")} for g in like[:3] if g.get("name")]
+            items = items or [{"query": f"{gender} {q}".strip(), "category": c} for q, c in ((("블랙 미디 드레스", "dress"),) if gender == "여성" else (("네이비 재킷", "outer"), ("그레이 슬랙스", "bottom")))]
+        logger.warning("searching without the model: %s", items)
+        call = types.FunctionCall(id=f"rescue-n-{secrets.token_hex(4)}", name="search_and_try_on" if wear else "browse_items", args={"items": items})
+        self._start_search(call, call.args or {}, wear=wear)
+
     async def _correct_unsupported_promise(self, turn_said: str) -> None:
         """One-shot honesty guard when the stylist promised an action that was neither supported nor executed."""
         text = self.user_text.strip()
@@ -2663,7 +2716,7 @@ class _Bridge:
         )
         return fid
 
-    async def _tell(self, text: str) -> None:
+    async def _tell(self, text: str, still: Any = None) -> None:
         """A system note the stylist answers aloud: serialized and sent only once nobody is speaking."""
         t0 = time.monotonic()
         async with self._tell_lock:
@@ -2671,6 +2724,8 @@ class _Bridge:
             while (self._busy() or self._customer_has_floor()) and time.monotonic() < deadline:
                 await asyncio.sleep(0.1)
             waited = time.monotonic() - t0
+            if still and not still():
+                return  # the customer moved on while we waited for a pause
             await self._flush_ctx(ignore_floor=True, ignore_tools=True)
             if self.quiet:  # remember it, say nothing
                 sent = await self._write(
